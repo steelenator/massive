@@ -1,0 +1,207 @@
+#!/usr/bin/env Rscript
+### Emacs mode spec: -*- mode: R; -*-
+
+program.name <- "load-auction-dump"
+
+doc <- "Load an auction_cross dump from a backfill instance into the main massive DB.
+
+The dump is written by load-auction-flatfiles on a temporary backfill
+instance to ~/tmp/auction_cross.sql.gz on the shared home (mysqldump
+--insert-ignore --no-create-info).  Run this on the main database
+after the close, niced, so
+existing experiment (or rest) rows win on (date, ticker).  Then
+verify per-date row counts against the companion manifest.  The dump
+is not deleted; remove it only after the verify succeeds.
+
+This script uses ~/.my.cnf and is meant for the main database, unlike
+load-auction-flatfiles, which refuses a production host.
+
+Usage:
+  %s [options]
+
+Options:
+  -h --help              Print this message and quit.
+  -q --quiet             Log warnings and errors only.
+  -v --verbose           Log debugging info.
+  -a --alert             Email alert on errors.
+  -d --debug             Save a dump on error.
+  --dump PATH            Gzipped SQL dump [default: ~/tmp/auction_cross.sql.gz].
+  --manifest PATH        Row-count manifest (default: dump with .manifest).
+  --skip-schema          Do not apply etc/schema-auction.sql first.
+  --skip-verify          Load only; do not check counts against the manifest.
+"
+
+doc <- sprintf(doc, program.name)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+library(docopt)
+library(DBI)
+library(RMariaDB)
+library(robr)
+
+opt <- try(
+    expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
+    silent = TRUE
+)
+if (inherits(opt, "try-error")) {
+    cat(doc)
+    quit(status = 1)
+}
+
+is.quiet     <- isTRUE(opt[["--quiet"]])
+is.verbose   <- isTRUE(opt[["--verbose"]])
+is.alert     <- isTRUE(opt[["--alert"]])
+is.debug     <- isTRUE(opt[["--debug"]])
+is.skip.schema <- isTRUE(opt[["--skip-schema"]])
+is.skip.verify <- isTRUE(opt[["--skip-verify"]])
+
+db <- NULL
+cleanup.on.error <- function() db_disconnect_quietly(db)
+options(
+    error = make_error_function(
+        program.name = program.name,
+        args         = args,
+        is.alert     = is.alert,
+        is.dump      = is.debug,
+        on.error     = cleanup.on.error
+    ),
+    show.error.messages = FALSE
+)
+
+root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
+source(file.path(root, "lib", "massive.R"))
+source(file.path(root, "lib", "auction.R"))
+
+dump.file <- path.expand(opt.or("--dump", "~/tmp/auction_cross.sql.gz"))
+manifest.file <- opt[["--manifest"]]
+if (is.null(manifest.file) || !nzchar(manifest.file)) {
+    manifest.file <- sub("\\.sql\\.gz$", ".manifest", dump.file)
+    if (identical(manifest.file, dump.file)) {
+        manifest.file <- paste0(dump.file, ".manifest")
+    }
+}
+manifest.file <- path.expand(manifest.file)
+
+if (is.verbose) {
+    logr_setlevel(LOGR_LEVELS$DEBUG)
+} else if (is.quiet) {
+    logr_setlevel(LOGR_LEVELS$WARN)
+} else {
+    logr_setlevel(LOGR_LEVELS$INFO)
+}
+
+release.version <- release_version(file.path(root, "etc", "version.txt"))
+logr_info("%s %s", program.name, paste(args, collapse = " "))
+logr_info("release %s", release.version)
+
+if (!file.exists(dump.file)) stop("missing dump ", dump.file)
+if (!is.skip.verify && !file.exists(manifest.file)) {
+    stop("missing manifest ", manifest.file)
+}
+
+db <- massive.connect()
+if (!is.skip.schema) {
+    auction.ensure_schema(db, file.path(root, "etc", "schema-auction.sql"))
+    logr_debug("schema ready")
+}
+
+mysql.bin <- Sys.which("mysql")
+if (!nzchar(mysql.bin)) stop("mysql client not found in PATH")
+gzip.bin <- Sys.which("gzip")
+if (!nzchar(gzip.bin)) stop("gzip not found in PATH")
+nice.bin <- Sys.which("nice")
+ionice.bin <- Sys.which("ionice")
+
+cmd <- paste(
+    "set -o pipefail;",
+    if (nzchar(nice.bin)) "nice -n 19" else "",
+    if (nzchar(ionice.bin)) "ionice -c 3" else "",
+    shQuote(gzip.bin), "-dc", shQuote(dump.file),
+    "|",
+    if (nzchar(nice.bin)) "nice -n 19" else "",
+    if (nzchar(ionice.bin)) "ionice -c 3" else "",
+    shQuote(mysql.bin), "--database=massive"
+)
+logr_info("loading %s (insert ignore)", basename(dump.file))
+logr_debug("dump path %s", dump.file)
+status <- system(paste("bash -c", shQuote(cmd)))
+if (status != 0) {
+    stop("mysql load failed with exit ", status, call. = FALSE)
+}
+logr_debug("load finished")
+
+if (!is.skip.verify) {
+    man <- auction.read_manifest(manifest.file)
+    meta <- man$meta
+    counts <- man$counts
+    expect.ok <- as.integer(meta$auction_loaded_flatfile_ok_days %||% NA)
+    got.ok <- DBI::dbGetQuery(
+        db,
+        paste(
+            "SELECT COUNT(*) AS n FROM auction_loaded",
+            "WHERE source = 'flatfile' AND status = 'ok'"
+        )
+    )$n
+    if (!is.na(expect.ok) && got.ok < expect.ok) {
+        stop(sprintf(
+            "auction_loaded flatfile ok days %s < manifest %s",
+            comma_sep(got.ok), comma_sep(expect.ok)
+        ), call. = FALSE)
+    }
+    logr_info(
+        "auction_loaded flatfile ok days %s (manifest %s)",
+        comma_sep(got.ok),
+        if (is.na(expect.ok)) "n/a" else comma_sep(expect.ok)
+    )
+
+    n.target <- DBI::dbGetQuery(db, "SELECT COUNT(*) AS n FROM auction_cross")$n
+    n.flat <- DBI::dbGetQuery(
+        db, "SELECT COUNT(*) AS n FROM auction_cross WHERE source = 'flatfile'"
+    )$n
+    expect.cross <- as.integer(meta$auction_cross_rows %||% NA)
+    logr_info(
+        "auction_cross rows %s (flatfile source %s; the dump had %s)",
+        comma_sep(n.target),
+        comma_sep(n.flat),
+        if (is.na(expect.cross)) "n/a" else comma_sep(expect.cross)
+    )
+    if (!is.na(expect.cross) && n.target < expect.cross) {
+        stop(sprintf(
+            "auction_cross rows %s < the dump %s",
+            comma_sep(n.target), comma_sep(expect.cross)
+        ), call. = FALSE)
+    }
+
+    short <- 0L
+    if (nrow(counts)) {
+        target.counts <- DBI::dbGetQuery(
+            db,
+            "SELECT date, COUNT(*) AS n FROM auction_cross GROUP BY date"
+        )
+        target.counts$date <- as.character(target.counts$date)
+        m <- merge(counts, target.counts, by = "date", all.x = TRUE, suffixes = c(".dump", ".target"))
+        m$n.target[is.na(m$n.target)] <- 0L
+        bad <- m[m$n.target < m$n.dump, , drop = FALSE]
+        short <- nrow(bad)
+        if (short > 0L) {
+            sample <- paste(
+                sprintf("%s dump=%s target=%s", bad$date[seq_len(min(8L, short))],
+                        bad$n.dump[seq_len(min(8L, short))],
+                        bad$n.target[seq_len(min(8L, short))]),
+                collapse = "; "
+            )
+            stop(sprintf(
+                "%s dates have fewer auction_cross rows in the target than the dump (%s)",
+                comma_sep(short), sample
+            ), call. = FALSE)
+        }
+    }
+    logr_info("verify ok: all dumped dates present in the target")
+    logr_info("safe to delete dump and manifest")
+    logr_debug("rm -f %s %s", dump.file, manifest.file)
+}
+
+db_disconnect_quietly(db)
+logr_info("success\n")
+quit(save = "no", status = 0)

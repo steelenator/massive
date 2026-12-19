@@ -1,0 +1,518 @@
+#!/usr/bin/env Rscript
+### Emacs mode spec: -*- mode: R; -*-
+
+program.name <- "load-auction-flatfiles"
+
+doc <- "Backfill massive.auction_cross from Massive daily trades flat files.
+
+Intended to run on a temporary backfill instance, against that
+instance's local MySQL (default socket /var/lib/mysql/mysql.sock).  It
+refuses to connect to a production database.  Once MySQL is up, the
+local copy should already have
+calendar and massive.tickers.  This script creates auction_cross and
+auction_loaded if needed, streams each day's trades file, and upserts
+source=flatfile.  The raw S3 file is never written to disk.
+
+The jobs option (default 1; use 8 on an r9gd.4xlarge) processes that
+many trading days at once.  Already-ok dates in auction_loaded are
+skipped unless rerun is given.  The first S3 401/403 sets a stop file, signals the
+other jobs, and aborts.  Keys are never printed.
+
+When the range finishes, the script dumps auction_cross and the
+flatfile rows of auction_loaded with INSERT IGNORE, gzipped, to
+~/tmp/auction_cross.sql.gz on the shared home, plus a row-count
+manifest, so the backfill instance can be terminated.  Load that dump
+into the main database later with load-auction-dump.
+
+S3 credentials are the default profile in ~/.massive.s3.  The REST
+key in ~/.massive is used only to fetch inactive tickers.
+
+Default range: 2016-11-28 through the latest session whose flat file
+should already be published (11:00 ET the following day).
+
+Usage:
+  %s [options] [FROM] [TO]
+
+Options:
+  -h --help              Print this message and quit.
+  -q --quiet             Log warnings and errors only.
+  -v --verbose           Log debugging info.
+  -a --alert             Email alert on errors.
+  -d --debug             Save a dump on error.
+  -j --jobs N            Parallel trading days [default: 1].
+  --overwrite            Replace existing rows from other sources.
+  --rerun                Reload dates already marked ok.
+  --socket PATH          Local MySQL socket [default: /var/lib/mysql/mysql.sock].
+  --host HOST            TCP host instead of the local socket.
+  --user USER            MySQL user (optional; socket auth otherwise).
+  --defaults-file PATH   Optional MySQL defaults file (never one that points at production).
+  --dump PATH            Dump path [default: ~/tmp/auction_cross.sql.gz].
+  --manifest PATH        Row-count manifest (default: dump with .manifest).
+  --dump-only            Just dump the local tables and exit.
+  --skip-dump            Skip the dump at the end.
+  --s3-credentials PATH  AWS shared-credentials file [default: ~/.massive.s3].
+  --s3-profile NAME      Profile in that file [default: default].
+  --endpoint URL         S3 endpoint [default: https://files.massive.com].
+  --worker               Internal: claim and process days from the work dir.
+"
+
+doc <- sprintf(doc, program.name)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+library(docopt)
+library(httr2)
+library(DBI)
+library(RMariaDB)
+library(robr)
+
+opt <- try(
+    expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
+    silent = TRUE
+)
+if (inherits(opt, "try-error")) {
+    cat(doc)
+    quit(status = 1)
+}
+
+is.quiet      <- isTRUE(opt[["--quiet"]])
+is.verbose    <- isTRUE(opt[["--verbose"]])
+is.alert      <- isTRUE(opt[["--alert"]])
+is.debug      <- isTRUE(opt[["--debug"]])
+is.overwrite  <- isTRUE(opt[["--overwrite"]])
+is.rerun      <- isTRUE(opt[["--rerun"]])
+is.worker     <- isTRUE(opt[["--worker"]])
+is.dump.only  <- isTRUE(opt[["--dump-only"]])
+is.skip.dump  <- isTRUE(opt[["--skip-dump"]])
+n.jobs        <- as.integer(opt[["--jobs"]])
+if (!is.finite(n.jobs) || n.jobs < 1L) n.jobs <- 1L
+
+db <- NULL
+current.date <- NA_character_
+
+cleanup.on.error <- function()
+{
+    is.live <- !is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
+    if (is.live && exists("auction.record_loaded") && !is.worker) {
+        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        try(
+            auction.record_loaded(db, current.date, "flatfile", "error", error = message),
+            silent = TRUE
+        )
+    }
+    db_disconnect_quietly(db)
+}
+options(
+    error = make_error_function(
+        program.name = program.name,
+        args         = args,
+        is.alert     = is.alert && !is.worker,
+        is.dump      = is.debug,
+        on.error     = cleanup.on.error
+    ),
+    show.error.messages = FALSE
+)
+
+root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
+source(file.path(root, "lib", "massive.R"))
+source(file.path(root, "lib", "auction.R"))
+
+cred.file  <- path.expand(opt.or("--s3-credentials", "~/.massive.s3"))
+s3.profile <- opt.or("--s3-profile", "default")
+endpoint   <- opt.or("--endpoint", "https://files.massive.com")
+socket     <- opt.or("--socket", "/var/lib/mysql/mysql.sock")
+host       <- opt[["--host"]]
+user       <- opt[["--user"]]
+defaults   <- opt[["--defaults-file"]]
+if (!is.null(host) && !nzchar(host)) host <- NULL
+if (!is.null(user) && !nzchar(user)) user <- NULL
+if (!is.null(defaults) && !nzchar(defaults)) defaults <- NULL
+if (!is.null(defaults)) defaults <- path.expand(defaults)
+if (!is.null(host)) socket <- NULL
+dump.file <- path.expand(opt.or("--dump", "~/tmp/auction_cross.sql.gz"))
+manifest.file <- opt[["--manifest"]]
+if (is.null(manifest.file) || !nzchar(manifest.file)) {
+    manifest.file <- sub("\\.sql\\.gz$", ".manifest", dump.file)
+    if (identical(manifest.file, dump.file)) {
+        manifest.file <- paste0(dump.file, ".manifest")
+    }
+}
+manifest.file <- path.expand(manifest.file)
+
+from.date <- parse.date(opt[["FROM"]], "FROM")
+to.date   <- parse.date(opt[["TO"]], "TO")
+if (is.na(from.date)) from.date <- "2016-11-28"
+current.date <- from.date
+
+default.to <- function()
+{
+    now <- as.POSIXlt(Sys.time(), tz = "America/New_York")
+    last <- as.Date(now) - 1L
+    if (now$hour < 11L) last <- last - 1L
+    as.character(last)
+}
+if (is.na(to.date)) to.date <- default.to()
+
+work.dir <- Sys.getenv("AUCTION_WORK_DIR", "")
+if (!nzchar(work.dir)) work.dir <- NA_character_
+
+if (is.verbose) {
+    logr_setlevel(LOGR_LEVELS$DEBUG)
+} else if (is.quiet) {
+    logr_setlevel(LOGR_LEVELS$WARN)
+} else {
+    logr_setlevel(LOGR_LEVELS$INFO)
+}
+
+release.version <- release_version(file.path(root, "etc", "version.txt"))
+logr_info("%s %s", program.name, paste(args, collapse = " "))
+logr_info("release %s", release.version)
+
+open.db <- function()
+{
+    auction.connect(
+        host = host, unix.socket = socket, user = user,
+        default.file = defaults, dbname = "massive", allow.production = FALSE
+    )
+}
+
+db <- open.db()
+
+if (is.dump.only) {
+    auction.write_dump(
+        db, dump.file, manifest.file,
+        unix.socket = socket, host = host, user = user, default.file = defaults
+    )
+    db_disconnect_quietly(db)
+    logr_info("success\n")
+    quit(save = "no", status = 0)
+}
+
+if (!file.exists(cred.file)) {
+    stop(paste(
+        "S3 credentials file is missing:", cred.file,
+        "Create it as user massive, mode 600, as a standard AWS",
+        "shared-credentials file with a [default] profile and the",
+        "Access Key / Secret Key from the Massive dashboard",
+        "(not the REST API key).  This script will not create or read it."
+    ), call. = FALSE)
+}
+
+aws.bin <- Sys.which("aws")
+if (!nzchar(aws.bin)) stop("aws CLI not found in PATH")
+python.bin <- Sys.which("python3")
+if (!nzchar(python.bin)) stop("python3 not found in PATH")
+py.filter <- file.path(root, "lib", "auction_flat.py")
+if (!file.exists(py.filter)) stop("missing ", py.filter)
+
+s3.key <- function(date)
+{
+    d <- as.character(date)
+    sprintf("s3://flatfiles/us_stocks_sip/trades_v1/%s/%s/%s.csv.gz",
+            substr(d, 1, 4), substr(d, 6, 7), d)
+}
+
+run.one <- function(date, universe.path, half.days, marker.dir, auth.stop)
+{
+    current.date <<- date
+    if (file.exists(auth.stop)) {
+        stop("AUTH/ENTITLEMENT stop file present", call. = FALSE)
+    }
+    out.csv <- file.path(dirname(universe.path), sprintf("%s.csv", date))
+    log.path <- file.path(dirname(universe.path), sprintf("%s.log", date))
+    marker <- file.path(marker.dir, sprintf("%s.done", date))
+    half <- as.character(date) %in% half.days
+    env <- auction.s3_env(cred.file)
+    env["AWS_PROFILE"] <- s3.profile
+    env.prefix <- paste(
+        sprintf("%s=%s", names(env), shQuote(unname(env))),
+        collapse = " "
+    )
+    cmd <- paste(
+        "set -o pipefail;",
+        env.prefix,
+        shQuote(aws.bin),
+        "s3 cp --only-show-errors",
+        sprintf("--endpoint-url %s", shQuote(endpoint)),
+        shQuote(s3.key(date)),
+        "-",
+        "| gzip -dc |",
+        shQuote(python.bin),
+        shQuote(py.filter),
+        sprintf("--date %s", shQuote(date)),
+        sprintf("--universe %s", shQuote(universe.path)),
+        sprintf("--out %s", shQuote(out.csv)),
+        if (half) "--half-day" else ""
+    )
+    logr_debug("stream %s", s3.key(date))
+    status <- system(paste("bash -c", shQuote(cmd), sprintf(">> %s 2>&1", shQuote(log.path))))
+    if (status != 0) {
+        tail.txt <- if (file.exists(log.path)) {
+            paste(tail(readLines(log.path, warn = FALSE), 20), collapse = "\n")
+        } else {
+            "(no log)"
+        }
+        tail.txt <- auction.redact(tail.txt)
+        tail.txt <- gsub(cred.file, "~/.massive.s3", tail.txt, fixed = TRUE)
+        if (grepl("403|401|Forbidden|AccessDenied|InvalidAccessKey|signature|AUTH/ENTITLEMENT",
+                  tail.txt, ignore.case = TRUE)) {
+            try(writeLines(sprintf("S3 refused for %s", date), auth.stop), silent = TRUE)
+            stop(paste(
+                "S3 request was refused for", date, ".",
+                "Check that ~/.massive.s3 is a standard AWS credentials file",
+                "with a [default] profile, that the Massive dashboard S3 keys",
+                "are in it, and that the Developer plan includes trades flat",
+                "files.  This script does not read that file.  Log tail:",
+                tail.txt
+            ), call. = FALSE)
+        }
+        stop(
+            sprintf("flat-file stream failed for %s (exit %s): %s", date, status, tail.txt),
+            call. = FALSE
+        )
+    }
+    if (!file.exists(out.csv)) stop("filter wrote no output for ", date)
+    df <- read.csv(out.csv, stringsAsFactors = FALSE, colClasses = "character",
+                   na.strings = "")  # NA is a real ticker; the filter writes "" for missing
+    n <- auction.upsert(db, df, overwrite = is.overwrite)
+    auction.record_loaded(db, date, "flatfile", "ok", nrows = n)
+    writeLines(sprintf("%s rows=%s", date, n), marker)
+    unlink(out.csv)
+    logr_info("date %s upserted %s", date, comma_sep(n))
+    n
+}
+
+run.worker <- function()
+{
+    work.dir <- Sys.getenv("AUCTION_WORK_DIR", "")
+    if (!nzchar(work.dir) || !dir.exists(work.dir)) {
+        stop("fill worker needs AUCTION_WORK_DIR")
+    }
+    auth.stop <- file.path(work.dir, "AUTH_STOP")
+    Sys.setenv(AUCTION_AUTH_STOP = auth.stop)
+    days <- readLines(file.path(work.dir, "days.txt"), warn = FALSE)
+    half.days <- character()
+    half.file <- file.path(work.dir, "half_days.txt")
+    if (file.exists(half.file)) {
+        half.days <- readLines(half.file, warn = FALSE)
+    }
+    universe.path <- file.path(work.dir, "universe.csv")
+    marker.dir <- path.expand("~/log/auction-flatfiles")
+    dir.create(marker.dir, recursive = TRUE, showWarnings = FALSE)
+    claim.dir <- file.path(work.dir, "claims")
+    n.days <- 0L
+    n.rows <- 0L
+    for (date in days) {
+        if (file.exists(auth.stop)) {
+            stop("AUTH/ENTITLEMENT stop file present", call. = FALSE)
+        }
+        if (!is.rerun && auction.already_loaded(db, date, "flatfile")) next
+        claimed <- dir.create(file.path(claim.dir, date), showWarnings = FALSE)
+        if (!claimed) next
+        rec <- try(
+            run.one(date, universe.path, half.days, marker.dir, auth.stop),
+            silent = TRUE
+        )
+        if (inherits(rec, "try-error")) {
+            msg <- auction.redact(rec)
+            try(auction.record_loaded(db, date, "flatfile", "error", error = msg), silent = TRUE)
+            if (grepl("AUTH/ENTITLEMENT|S3 request was refused|HTTP 401|HTTP 403", msg)) {
+                try(writeLines(msg, auth.stop), silent = TRUE)
+            }
+            stop(msg, call. = FALSE)
+        }
+        n.days <- n.days + 1L
+        n.rows <- n.rows + as.integer(rec)
+    }
+    writeLines("ok", file.path(work.dir, sprintf("worker-%s.ok", Sys.getpid())))
+    logr_info("worker success days=%s rows=%s", n.days, comma_sep(n.rows))
+}
+
+## Start n.jobs niced --worker processes that claim days from work.dir.
+## Returns their process ids.
+launch.workers <- function(work.dir, auth.stop)
+{
+    self <- file.path(root, "bin", "load-auction-flatfiles")
+    args.file <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+    if (length(args.file)) self <- sub("^--file=", "", args.file[1])
+
+    pass.flags <- paste(
+        if (!is.null(socket)) sprintf("--socket %s", shQuote(socket)) else "",
+        if (!is.null(host)) sprintf("--host %s", shQuote(host)) else "",
+        if (!is.null(user)) sprintf("--user %s", shQuote(user)) else "",
+        if (!is.null(defaults)) sprintf("--defaults-file %s", shQuote(defaults)) else "",
+        sprintf("--s3-credentials %s", shQuote(cred.file)),
+        sprintf("--s3-profile %s", shQuote(s3.profile)),
+        sprintf("--endpoint %s", shQuote(endpoint)),
+        if (is.overwrite) "--overwrite" else "",
+        if (is.rerun) "--rerun" else "",
+        if (is.quiet) "--quiet" else "",
+        if (is.verbose) "--verbose" else ""
+    )
+
+    pids <- integer(0)
+    for (i in seq_len(n.jobs)) {
+        log.path <- file.path(marker.dir, sprintf("job-%02d.log", i))
+        cmd <- paste(
+            "nice -n 19",
+            if (nzchar(Sys.which("ionice"))) "ionice -c 3" else "",
+            "env",
+            sprintf("AUCTION_WORK_DIR=%s", shQuote(work.dir)),
+            sprintf("AUCTION_AUTH_STOP=%s", shQuote(auth.stop)),
+            sprintf("MASSIVE_ROOT=%s", shQuote(root)),
+            shQuote(Sys.which("Rscript")),
+            "--no-save --no-restore",
+            shQuote(self),
+            "--worker",
+            sprintf("--jobs %s", n.jobs),
+            pass.flags,
+            sprintf(">> %s 2>&1 & echo $!", shQuote(log.path))
+        )
+        pid <- as.integer(system(paste("bash -c", shQuote(cmd)), intern = TRUE)[1])
+        pids <- c(pids, pid)
+        logr_debug("started job %s pid %s", i, pid)
+    }
+    return(pids)
+}
+
+## Wait for each worker.  If any worker writes the AUTH_STOP file,
+## kill all workers and stop with its message.
+wait.for.workers <- function(pids, auth.stop)
+{
+    for (pid in pids) {
+        t0 <- proc.time()[["elapsed"]]
+        repeat {
+            if (file.exists(auth.stop)) {
+                for (p in pids) {
+                    system(sprintf("kill %s 2>/dev/null", p), intern = FALSE)
+                }
+                Sys.sleep(2)
+                for (p in pids) {
+                    system(sprintf("kill -9 %s 2>/dev/null", p), intern = FALSE)
+                }
+                stop(readLines(auth.stop, warn = FALSE)[1], call. = FALSE)
+            }
+            alive <- system(sprintf("kill -0 %s 2>/dev/null", pid), intern = FALSE)
+            if (alive != 0) break
+            if (proc.time()[["elapsed"]] - t0 > 172800) {
+                stop("job pid ", pid, " still running after 48 hours")
+            }
+            Sys.sleep(5)
+        }
+    }
+
+    if (file.exists(auth.stop)) {
+        stop(readLines(auth.stop, warn = FALSE)[1], call. = FALSE)
+    }
+    invisible(NULL)
+}
+
+## Reconnect (the parent connection may have been idle for hours) and
+## stop unless every trading day in the range is marked ok.
+## Returns the new connection.
+check.loaded.days <- function(db, days, marker.dir)
+{
+    # The parent connection may have been idle for hours.
+    db_disconnect_quietly(db)
+    db <- open.db()
+
+    loaded <- DBI::dbGetQuery(
+        db,
+        paste(
+            "SELECT date, status FROM auction_loaded",
+            "WHERE source = 'flatfile' AND date >= ? AND date <= ?"
+        ),
+        params = list(from.date, to.date)
+    )
+    loaded$date <- as.character(loaded$date)
+    ok.days <- loaded$date[loaded$status == "ok"]
+    missing <- setdiff(days, ok.days)
+    if (length(missing)) {
+        logs <- Sys.glob(file.path(marker.dir, "job-*.log"))
+        tails <- character(0)
+        for (f in logs) {
+            tx <- if (file.exists(f)) tail(readLines(f, warn = FALSE), 8) else character()
+            tails <- c(tails, paste(c(f, tx), collapse = "\n"))
+        }
+        err.days <- loaded$date[loaded$status == "error"]
+        stop(
+            sprintf(
+                "%s trading days not ok (errors: %s; sample missing: %s). Logs:\n%s",
+                comma_sep(length(missing)),
+                paste(head(err.days, 8), collapse = ", "),
+                paste(head(missing, 8), collapse = ", "),
+                auction.redact(paste(tails, collapse = "\n\n"))
+            ),
+            call. = FALSE
+        )
+    }
+    return(db)
+}
+
+if (is.worker) {
+    run.worker()
+    db_disconnect_quietly(db)
+    quit(save = "no", status = 0)
+}
+
+schema.file <- file.path(root, "etc", "schema-auction.sql")
+auction.ensure_schema(db, schema.file)
+logr_debug("schema ready")
+
+logr_info("range %s .. %s jobs %s", from.date, to.date, n.jobs)
+days <- auction.trading_days(from.date, to.date, db)
+if (!length(days)) stop("no trading days in range")
+half.days <- auction.half_days(db, from.date, to.date)
+logr_info("trading days %s half days %s", comma_sep(length(days)), comma_sep(length(half.days)))
+
+univ <- auction.universe_with_inactive(db)
+exch.map <- auction.exch_map()
+work.dir <- tempfile("auction-flat-")
+dir.create(work.dir, recursive = TRUE)
+dir.create(file.path(work.dir, "claims"), recursive = TRUE)
+on.exit(unlink(work.dir, recursive = TRUE), add = TRUE)
+univ.path <- file.path(work.dir, "universe.csv")
+auction.write_universe(univ, univ.path, exch.map)
+writeLines(days, file.path(work.dir, "days.txt"))
+writeLines(half.days, file.path(work.dir, "half_days.txt"))
+logr_debug("universe %s written", comma_sep(nrow(univ)))
+
+auth.stop <- file.path(work.dir, "AUTH_STOP")
+Sys.setenv(AUCTION_AUTH_STOP = auth.stop, AUCTION_WORK_DIR = work.dir)
+
+marker.dir <- path.expand("~/log/auction-flatfiles")
+dir.create(marker.dir, recursive = TRUE, showWarnings = FALSE)
+pids <- launch.workers(work.dir, auth.stop)
+wait.for.workers(pids, auth.stop)
+
+db <- check.loaded.days(db, days, marker.dir)
+
+n.ok <- DBI::dbGetQuery(
+    db,
+    paste(
+        "SELECT COUNT(*) AS n FROM auction_loaded",
+        "WHERE source = 'flatfile' AND status = 'ok'",
+        "  AND date >= ? AND date <= ?"
+    ),
+    params = list(from.date, to.date)
+)$n
+n.rows <- DBI::dbGetQuery(
+    db,
+    paste(
+        "SELECT COUNT(*) AS n FROM auction_cross",
+        "WHERE source = 'flatfile' AND date >= ? AND date <= ?"
+    ),
+    params = list(from.date, to.date)
+)$n
+logr_info("jobs done ok_days=%s rows=%s", comma_sep(n.ok), comma_sep(n.rows))
+
+if (!is.skip.dump) {
+    auction.write_dump(
+        db, dump.file, manifest.file,
+        unix.socket = socket, host = host, user = user, default.file = defaults
+    )
+}
+
+db_disconnect_quietly(db)
+logr_info("success\n")
+quit(save = "no", status = 0)

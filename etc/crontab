@@ -1,0 +1,29 @@
+### crontab
+### Today's opens, 15-min delayed, so 10:00 is safe.
+###
+### fill-daily logs to standard output; this redirect is its only log.
+### --alert emails the current user on failure.
+###
+### Reference data is slow-moving; weekly is enough.
+
+PATH=bin:/usr/local/bin:/usr/bin:/bin
+
+## min hour dom mon dow
+
+## Get opens at 10 AM
+00 10 * * 1-5  is-trading-day && fill-daily --alert >> ${HOME}/log/massive.txt 2>&1
+
+## Fill in at 4:30 PM
+30 16 * * 1-5  is-trading-day && fill-daily --alert >> ${HOME}/log/massive.txt 2>&1
+
+## Sunday evening: refresh universe, actions, and calendar
+00 18 * * 0   (fill-tickers --alert; fill-actions --alert; fill-calendar --alert) >> ${HOME}/log/massive.txt 2>&1
+
+## Opening and closing auction prints, then next-session open-cross
+## predictions. Delayed data is 15 minutes, and some NYSE crosses print
+## 3+ minutes after the bell, so 17:00 is safe. Half days are still
+## trading days; fill-auctions uses the 13:00 window. Predictions are
+## chained so they start as soon as tonight's auctions are written and
+## do not run if fill-auctions fails. A 17:45 slot would either start
+## too early or sit idle until 17:45 after a short auction run.
+00 17 * * 1-5  is-trading-day && (fill-auctions --alert && fill-open-cross-pred --alert) >> ${HOME}/log/massive.txt 2>&1

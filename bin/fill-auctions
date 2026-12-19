@@ -1,0 +1,298 @@
+#!/usr/bin/env Rscript
+### Emacs mode spec: -*- mode: R; -*-
+
+program.name <- "fill-auctions"
+
+doc <- "Fetch opening and closing auction prints into massive.auction_cross.
+
+Default is today.  A date range is inclusive and skips weekends and
+market holidays when calendar.* or massive.holidays are readable.
+Reruns upsert rows previously written with source=rest and leave
+experiment and flatfile rows alone unless --overwrite.
+
+The universe is active CS, ADRC, ETF, ETS, and ETV names in
+massive.tickers whose primary_exchange is a listing MIC (XNYS, XNAS,
+ARCX, XASE, BATS, IEXG).  Workers are niced and paced.  The first
+HTTP 401 or 403 stops the run.
+
+The API key is the contents of ~/.massive.  The database connection
+comes from ~/.my.cnf.  Logs go to standard output.
+
+Usage:
+  %s [options] [FROM] [TO]
+
+FROM defaults to today.  TO defaults to FROM.
+
+Options:
+  -h --help         Print this message and quit.
+  -q --quiet        Log warnings and errors only.
+  -v --verbose      Log debugging info.
+  -a --alert        Email alert on errors.
+  -d --debug        Save a dump on error.
+  -w --workers N    Parallel workers [default: 4].
+  -p --pace SEC     Pause between requests [default: 0.15].
+  --overwrite       Replace existing rows from other sources.
+  --worker          Internal: process one ticker shard.
+  --date DATE       Internal: session date for --worker.
+  --tickers FILE    Internal: CSV of tickers for --worker.
+"
+
+doc <- sprintf(doc, program.name)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+library(docopt)
+library(httr2)
+library(DBI)
+library(RMariaDB)
+library(robr)
+
+opt <- try(
+    expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
+    silent = TRUE
+)
+
+if (inherits(opt, "try-error")) {
+    cat(doc)
+    quit(status = 1)
+}
+
+is.quiet     <- isTRUE(opt[["--quiet"]])
+is.verbose   <- isTRUE(opt[["--verbose"]])
+is.alert     <- isTRUE(opt[["--alert"]])
+is.debug     <- isTRUE(opt[["--debug"]])
+is.worker    <- isTRUE(opt[["--worker"]])
+is.overwrite <- isTRUE(opt[["--overwrite"]])
+n.workers    <- as.integer(opt[["--workers"]])
+if (!is.finite(n.workers) || n.workers < 1L) n.workers <- 4L
+pace <- as.numeric(opt[["--pace"]])
+if (!is.finite(pace) || pace < 0) pace <- 0.15
+Sys.setenv(AUCTION_PACE_S = as.character(pace))
+db <- NULL
+
+cleanup.on.error <- function()
+{
+    is.live <- !is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
+    if (is.live && exists("auction.record_loaded") && !is.worker) {
+        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        try(
+            auction.record_loaded(db, current.date, "rest", "error", error = message),
+            silent = TRUE
+        )
+    }
+    db_disconnect_quietly(db)
+}
+options(
+    error = make_error_function(
+        program.name = program.name,
+        args         = args,
+        is.alert     = is.alert,
+        is.dump      = is.debug,
+        on.error     = cleanup.on.error
+    ),
+    show.error.messages = FALSE
+)
+
+root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
+source(file.path(root, "lib", "massive.R"))
+source(file.path(root, "lib", "auction.R"))
+
+from.date <- parse.date(opt[["FROM"]], "FROM")
+to.date   <- parse.date(opt[["TO"]], "TO")
+if (is.na(from.date)) from.date <- as.character(Sys.Date())
+if (is.na(to.date)) to.date <- from.date
+
+worker.date <- parse.date(opt[["--date"]], "--date")
+ticker.file <- opt[["--tickers"]]
+if (is.null(ticker.file)) ticker.file <- NA_character_
+
+current.date <- if (is.worker) worker.date else from.date
+
+if (is.verbose) {
+    logr_setlevel(LOGR_LEVELS$DEBUG)
+} else if (is.quiet) {
+    logr_setlevel(LOGR_LEVELS$WARN)
+} else {
+    logr_setlevel(LOGR_LEVELS$INFO)
+}
+
+release.version <- release_version(file.path(root, "etc", "version.txt"))
+logr_info("%s %s", program.name, paste(args, collapse = " "))
+logr_info("release %s", release.version)
+
+db <- massive.connect()
+
+launch.day <- function(date, univ, work.dir)
+{
+    current.date <<- date
+    shards <- split(univ, rep(seq_len(n.workers), length.out = nrow(univ)))
+    shard.dir <- file.path(work.dir, date)
+    dir.create(shard.dir, recursive = TRUE, showWarnings = FALSE)
+    self <- file.path(root, "bin", "fill-auctions")
+    if (!file.exists(self)) self <- normalizePath(sys.frame(1)$ofile %||% self)
+    ## Prefer the running script path when installed as ~/bin/fill-auctions.
+    args.file <- grep("^--file=", commandArgs(FALSE), value = TRUE)
+    if (length(args.file)) {
+        self <- sub("^--file=", "", args.file[1])
+    }
+    auth.stop <- file.path(shard.dir, "AUTH_STOP")
+    Sys.setenv(AUCTION_AUTH_STOP = auth.stop)
+    pids <- integer(0)
+    logs <- character(0)
+    for (i in seq_along(shards)) {
+        shard.path <- file.path(shard.dir, sprintf("shard-%02d.csv", i))
+        write.csv(shards[[i]], shard.path, row.names = FALSE)
+        log.path <- file.path(shard.dir, sprintf("worker-%02d.log", i))
+        cmd <- paste(
+            "nice -n 19",
+            if (nzchar(Sys.which("ionice"))) "ionice -c 3" else "",
+            "env",
+            sprintf("AUCTION_AUTH_STOP=%s", shQuote(auth.stop)),
+            sprintf("AUCTION_PACE_S=%s", shQuote(as.character(pace))),
+            sprintf("MASSIVE_ROOT=%s", shQuote(root)),
+            shQuote(Sys.which("Rscript")),
+            "--no-save --no-restore",
+            shQuote(self),
+            "--worker",
+            sprintf("--date %s", shQuote(date)),
+            sprintf("--tickers %s", shQuote(shard.path)),
+            sprintf("--pace %s", pace),
+            sprintf("--workers %s", n.workers),
+            if (is.overwrite) "--overwrite" else "",
+            if (is.quiet) "--quiet" else "",
+            if (is.verbose) "--verbose" else "",
+            sprintf(">> %s 2>&1 & echo $!", shQuote(log.path))
+        )
+        pid <- as.integer(system(paste("bash -c", shQuote(cmd)), intern = TRUE)[1])
+        pids <- c(pids, pid)
+        logs <- c(logs, log.path)
+        logr_debug("started worker %s pid %s", i, pid)
+    }
+    for (pid in pids) {
+        t0 <- proc.time()[["elapsed"]]
+        repeat {
+            alive <- system(sprintf("kill -0 %s 2>/dev/null", pid), intern = FALSE)
+            if (alive != 0) break
+            if (proc.time()[["elapsed"]] - t0 > 14400) {
+                stop("worker pid ", pid, " still running after 4 hours")
+            }
+            Sys.sleep(2)
+        }
+    }
+    if (file.exists(auth.stop)) {
+        stop(readLines(auth.stop, warn = FALSE)[1], call. = FALSE)
+    }
+    fail <- 0L
+    for (i in seq_along(shards)) {
+        shard.path <- file.path(shard.dir, sprintf("shard-%02d.csv", i))
+        ok.path <- paste0(shard.path, ".ok")
+        if (!file.exists(ok.path)) {
+            fail <- fail + 1L
+            txt <- if (file.exists(logs[i])) {
+                paste(tail(readLines(logs[i], warn = FALSE), 12), collapse = "\n")
+            } else {
+                "(no log)"
+            }
+            if (grepl("AUTH/ENTITLEMENT", txt)) stop(auction.redact(txt), call. = FALSE)
+            logr_warn("worker %s failed; last lines:\n%s", i, auction.redact(txt))
+        }
+    }
+    if (fail > 0L) {
+        stop(sprintf("%s workers failed for %s", fail, date))
+    }
+    n <- DBI::dbGetQuery(
+        db,
+        "SELECT COUNT(*) AS n FROM auction_cross WHERE date = ? AND source = 'rest'",
+        params = list(as.character(date))
+    )$n
+    n <- as.integer(n)  # COUNT(*) is integer64; comma_sep() formats that as 0
+    auction.record_loaded(db, date, "rest", "ok", nrows = n)
+    logr_info("date %s wrote %s rest rows", date, comma_sep(n))
+    unlink(shard.dir, recursive = TRUE)
+    invisible(n)
+}
+
+run.worker <- function()
+{
+    if (is.na(worker.date) || is.na(ticker.file) || !file.exists(ticker.file)) {
+        stop("fill-auctions --worker needs --date and --tickers")
+    }
+    pairs <- read.csv(ticker.file, stringsAsFactors = FALSE, colClasses = "character",
+                      na.strings = character(0))  # NA is a real ticker
+    half.days <- auction.half_days(db, worker.date, worker.date)
+    exch.map <- auction.exch_map()
+    logr_info("worker date %s tickers %s", worker.date, comma_sep(nrow(pairs)))
+    rows <- list()
+    n.err <- 0L
+    for (k in seq_len(nrow(pairs))) {
+        if (file.exists(auction.auth.stop.path())) {
+            stop("AUTH/ENTITLEMENT stop file present", call. = FALSE)
+        }
+        rec <- try(
+            auction.fetch_one(
+                pairs$ticker[k], worker.date, pairs$primary_exchange[k],
+                listing.ex.id = suppressWarnings(as.integer(pairs$listing_ex_id[k])),
+                half.days = half.days, exch.map = exch.map
+            ),
+            silent = TRUE
+        )
+        if (inherits(rec, "try-error")) {
+            msg <- auction.redact(rec)
+            if (grepl("AUTH/ENTITLEMENT", msg)) stop(msg, call. = FALSE)
+            logr_warn("%s %s: %s", worker.date, pairs$ticker[k], msg)
+            n.err <- n.err + 1L
+            next
+        }
+        rows[[length(rows) + 1L]] <- rec
+        if (length(rows) >= 50L) {
+            auction.upsert(db, do.call(rbind, rows), overwrite = is.overwrite)
+            rows <- list()
+        }
+    }
+    if (length(rows)) {
+        auction.upsert(db, do.call(rbind, rows), overwrite = is.overwrite)
+    }
+    if (n.err > 0L) {
+        stop(sprintf("worker finished with %s ticker errors", n.err))
+    }
+    writeLines("ok", paste0(ticker.file, ".ok"))
+    invisible(NULL)
+}
+
+if (is.worker) {
+    run.worker()
+    logr_info("worker success")
+    db_disconnect_quietly(db)
+    quit(save = "no", status = 0)
+}
+
+days <- auction.trading_days(from.date, to.date, db)
+if (!length(days)) stop("no trading days in range")
+logr_info(
+    "range %s..%s (%s days, %s workers, pace %s)",
+    from.date, to.date, comma_sep(length(days)), n.workers, pace
+)
+
+univ <- auction.universe(db)
+exch.map <- auction.exch_map()
+univ$listing_ex_id <- vapply(
+    as.character(univ$primary_exchange),
+    function(x) auction.listing_ex_id(x, exch.map),
+    integer(1)
+)
+logr_debug("universe %s", comma_sep(nrow(univ)))
+
+work.dir <- tempfile("fill-auctions-")
+dir.create(work.dir, recursive = TRUE)
+Sys.setenv(AUCTION_AUTH_STOP = file.path(work.dir, "AUCTION_AUTH_STOP"))
+on.exit(unlink(work.dir, recursive = TRUE), add = TRUE)
+
+for (date in days) {
+    current.date <- date
+    logr_debug("date %s", date)
+    launch.day(date, univ, work.dir)
+}
+
+db_disconnect_quietly(db)
+logr_info("success\n")
+quit(save = "no", status = 0)

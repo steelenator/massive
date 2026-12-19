@@ -1,0 +1,189 @@
+#!/usr/bin/env Rscript
+
+### fill-open-cross-pred
+###
+### Predictions of the next session's opening-cross size (or a date
+### range, for a backfill). Each row is for that date's open and uses
+### only sessions before that date. See lib/open_cross_pred.R and
+### etc/schema-open-cross-pred.sql.
+###
+### Default FROM (and TO) is the next trading day after today, so this
+### runs after fill-auctions and is ready before the next open. Dates
+### already in the table are skipped unless you pass the rerun flag;
+### a rerun upserts in place.
+
+program.name <- "fill-open-cross-pred"
+
+doc <- "Predictions of opening-cross size for the next session, or a date range.
+
+Each row is the prediction for that date's opening cross, made only
+from sessions before that date. Ratios are exp() of trailing-20
+quantiles of log(open_sz / ADV21 shares). ADV21 is as-traded
+volume (Sharadar's split-adjusted volume * close / closeunadj), and
+closeunadj times that for dollars, as of the prior session.
+
+Default FROM (and TO) is the next trading day after today, so this
+runs after fill-auctions and is ready before the next open. A date
+range backfills. Dates already in the table are skipped unless you
+pass the rerun flag; a rerun upserts in place. Without --socket or
+--defaults-file it connects with ~/.my.cnf, and /home is shared over
+the home directory may be shared, so on a backfill instance that is
+the same file as on the main host. On a backfill instance, pass
+--socket /var/lib/mysql/mysql.sock to write to the local MySQL.
+
+Usage:
+  %s [options] [FROM] [TO]
+
+FROM defaults to the next trading day. TO defaults to FROM.
+
+Options:
+  -h --help           Print this message and quit.
+  -q --quiet          Log warnings and errors only.
+  -v --verbose        Log debugging info.
+  -a --alert          Email alert on errors.
+  -d --debug          Save a dump on error.
+  --rerun             Recompute dates already in the table.
+  --database NAME     Database for the pred table [default: massive].
+  --table NAME        Table name [default: open_cross_pred].
+  --chunk-days N      Target dates per SQL pull [default: 180].
+  --socket PATH       Local MySQL socket (for a backfill instance) instead of
+                      the connection in ~/.my.cnf.
+  --defaults-file PATH  Optional MySQL defaults file for a local socket.
+"
+
+doc <- sprintf(doc, program.name)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+library(docopt)
+library(DBI)
+library(RMariaDB)
+library(robr)
+
+opt <- try(
+    expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
+    silent = TRUE
+)
+
+if (inherits(opt, "try-error")) {
+    cat(doc)
+    quit(status = 1)
+}
+
+is.quiet    <- isTRUE(opt[["--quiet"]])
+is.verbose  <- isTRUE(opt[["--verbose"]])
+is.alert    <- isTRUE(opt[["--alert"]])
+is.debug    <- isTRUE(opt[["--debug"]])
+is.rerun    <- isTRUE(opt[["--rerun"]])
+database    <- as.character(opt[["--database"]])
+table       <- as.character(opt[["--table"]])
+chunk.days  <- as.integer(opt[["--chunk-days"]])
+socket      <- opt[["--socket"]]
+defaults    <- opt[["--defaults-file"]]
+
+if (! nzchar(database)) {
+    database <- "massive"
+}
+if (! nzchar(table)) {
+    table <- "open_cross_pred"
+}
+if (! is.finite(chunk.days) || chunk.days < 1L) {
+    chunk.days <- 180L
+}
+if (! is.null(socket) && !nzchar(socket)) {
+    socket <- NULL
+}
+if (! is.null(defaults) && !nzchar(defaults)) {
+    defaults <- NULL
+}
+
+cleanup.on.error <- function()
+{
+    if (exists("db", inherits = FALSE) && !is.null(db)) {
+        db_disconnect_quietly(db)
+    }
+}
+
+options(
+    error = make_error_function(
+        program.name = program.name,
+        args         = args,
+        is.alert     = is.alert,
+        is.dump      = is.debug,
+        on.error     = cleanup.on.error
+    ),
+    show.error.messages = FALSE
+)
+
+root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
+source(file.path(root, "lib", "massive.R"))
+source(file.path(root, "lib", "auction.R"))
+source(file.path(root, "lib", "open_cross_pred.R"))
+
+from.arg <- parse.date(opt[["FROM"]], "FROM")
+to.arg   <- parse.date(opt[["TO"]], "TO")
+
+if (is.verbose) {
+    logr_setlevel(LOGR_LEVELS$DEBUG)
+} else if (is.quiet) {
+    logr_setlevel(LOGR_LEVELS$WARN)
+} else {
+    logr_setlevel(LOGR_LEVELS$INFO)
+}
+
+release.version <- release_version(file.path(root, "etc", "version.txt"))
+logr_info("%s %s", program.name, paste(args, collapse = " "))
+logr_info("release %s", release.version)
+
+if (! is.null(socket) || ! is.null(defaults)) {
+    db <- auction.connect(
+        unix.socket = socket,
+        default.file = defaults,
+        dbname = database,
+        allow.production = FALSE
+    )
+} else {
+    db <- massive.connect()
+    logr_debug(
+        "connected to %s via ~/.my.cnf",
+        DBI::dbGetQuery(db, "SELECT @@hostname AS h")$h
+    )
+}
+on.exit(db_disconnect_quietly(db), add = TRUE)
+
+if (! identical(database, "massive")) {
+    DBI::dbExecute(db, sprintf("CREATE DATABASE IF NOT EXISTS `%s`", database))
+}
+cruft <- DBI::dbExecute(db, sprintf("USE `%s`", database))
+
+schema.file <- file.path(root, "etc", "schema-open-cross-pred.sql")
+open_cross_pred.ensure_schema(db, schema.file)
+
+if (is.na(from.arg)) {
+    from.arg <- open_cross_pred.next_trading_day(db)
+    logr_debug("default from is next trading day %s", from.arg)
+}
+if (is.na(to.arg)) {
+    to.arg <- from.arg
+}
+if (as.Date(to.arg) < as.Date(from.arg)) {
+    stop("TO is before FROM: ", from.arg, " .. ", to.arg)
+}
+
+logr_info("filling %s.%s %s..%s", database, table, from.arg, to.arg)
+logr_debug("chunk-days %s, rerun=%s", chunk.days, is.rerun)
+
+n <- open_cross_pred.fill_range(
+    db         = db,
+    from       = from.arg,
+    to         = to.arg,
+    database   = database,
+    table      = table,
+    rerun      = is.rerun,
+    chunk.days = chunk.days
+)
+
+logr_info("%s rows upserted", comma_sep(n))
+
+logr_info("success\n")
+quit(status = 0)

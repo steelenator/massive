@@ -1,0 +1,108 @@
+#!/usr/bin/env Rscript
+### Emacs mode spec: -*- mode: R; -*-
+
+program.name <- "fill-calendar"
+
+doc <- "Replace upcoming market holidays in massive.holidays.
+
+Fetches /v1/marketstatus/upcoming (forward-looking only) and replaces
+the table. A rerun replaces the whole set.
+
+The API key is the contents of ~/.massive. The database connection
+comes from ~/.my.cnf. Logs go to standard output.
+
+Usage:
+  %s [options]
+
+Options:
+  -h --help      Print this message and quit.
+  -q --quiet     Log warnings and errors only.
+  -v --verbose   Log debugging info.
+  -a --alert     Email alert on errors.
+  -d --debug     Save a dump on error.
+"
+
+doc <- sprintf(doc, program.name)
+
+args <- commandArgs(trailingOnly = TRUE)
+
+library(docopt)
+library(httr2)
+library(DBI)
+library(RMariaDB)
+library(robr)
+
+opt <- try(
+    expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
+    silent = TRUE
+)
+
+if (inherits(opt, "try-error")) {
+    cat(doc)
+    quit(status = 1)
+}
+
+is.quiet   <- isTRUE(opt[["--quiet"]])
+is.verbose <- isTRUE(opt[["--verbose"]])
+is.alert   <- isTRUE(opt[["--alert"]])
+is.debug   <- isTRUE(opt[["--debug"]])
+
+## Error handler: logs via logr_error, emails if --alert,
+## optional dump, records the failure in massive.ref_loaded, disconnects from
+## the database, then quits.  (A top-level on.exit() never runs in an
+## Rscript, so the cleanup has to live here.)
+db <- NULL
+cleanup.on.error <- function()
+{
+    is.live <- ! is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
+    if (is.live && exists("massive.record.ref")) {
+        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        try(massive.record.ref(db, "holidays", "error", error = message), silent = TRUE)
+    }
+    db_disconnect_quietly(db)
+}
+options(
+    error = make_error_function(
+        program.name = program.name,
+        args         = args,
+        is.alert     = is.alert,
+        is.dump      = is.debug,
+        on.error     = cleanup.on.error
+    ),
+    show.error.messages = FALSE
+)
+
+root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
+source(file.path(root, "lib", "massive.R"))
+
+## Log to standard output only; cron redirects it to ~/log/massive.txt.
+if (is.verbose) {
+    logr_setlevel(LOGR_LEVELS$DEBUG)
+} else if (is.quiet) {
+    logr_setlevel(LOGR_LEVELS$WARN)
+} else {
+    logr_setlevel(LOGR_LEVELS$INFO)
+}
+
+release.version <- release_version(file.path(root, "etc", "version.txt"))
+
+logr_info("%s %s", program.name, paste(args, collapse = " "))
+logr_info("release %s", release.version)
+
+db <- massive.connect()
+
+logr_debug("get data")
+
+df <- massive.fetch.holidays()
+
+logr_debug("update database")
+
+n <- massive.replace.holidays(db, df)
+
+logr_info("wrote %s holiday rows", comma_sep(n))
+
+db_disconnect_quietly(db)
+
+logr_info("success\n")
+
+quit(save = "no", status = 0)
