@@ -59,17 +59,17 @@ if (! is.date.okay) {
     cat(doc)
     quit(status = 1)
 }
-
+
 is.quiet   <- isTRUE(opt[["--quiet"]])
 is.verbose <- isTRUE(opt[["--verbose"]])
 is.alert   <- isTRUE(opt[["--alert"]])
 is.debug   <- isTRUE(opt[["--debug"]])
-
 ## Error handler: logs via logr_error, emails if --alert,
 ## optional dump, records the failure in massive.loaded, disconnects from
 ## the database, then quits.  (A top-level on.exit() never runs in an
 ## Rscript, so the cleanup has to live here.)
 db <- NULL
+
 cleanup.on.error <- function()
 {
     is.live <- ! is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
@@ -79,6 +79,7 @@ cleanup.on.error <- function()
     }
     db_disconnect_quietly(db)
 }
+
 options(
     error = make_error_function(
         program.name = program.name,

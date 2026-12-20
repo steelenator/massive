@@ -4,6 +4,10 @@
 ### Note: The first non-commented token in this file will be used
 ### as the release number.
 
+massive-0.1.33 2026-12-19
+Sized printem.sh for US Letter and retuned form feeds for Letter pagination;
+reworked pagination to the new function and block rules.
+
 massive-0.1.32 2026-12-19
 Fixed printout pagination in bin/load-auction-flatfiles and wrapped a long line.
 

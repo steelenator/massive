@@ -64,7 +64,7 @@ auction.auth.stop.path <- function()
 
 auction.types <- c("CS", "ADRC", "ETF", "ETS", "ETV")
 auction.listing.mics <- c("XNYS", "XNAS", "ARCX", "XASE", "BATS", "IEXG")
-
+
 ## Fallback Massive exchange ids when /v3/reference/exchanges is down.
 auction.exch.fallback <- c(
     XNYS = 10L, NYSE = 10L,
@@ -107,7 +107,7 @@ auction.fmt_ts <- function(ns)
         "%Y-%m-%d %H:%M:%OS6"
     )
 }
-
+
 auction.add_hms <- function(hms, minutes)
 {
     parts <- as.integer(strsplit(hms, ":", fixed = TRUE)[[1]])
@@ -136,7 +136,7 @@ auction.conds_of <- function(r)
 }
 
 ## ---- HTTP --------------------------------------------------------------
-
+
 auction.perform <- function(req, what = "request")
 {
     retry.max <- 3L
@@ -229,9 +229,8 @@ auction.fetch_trades <- function(ticker, t0.ns, t1.ns, keep.fn, label = "trades"
     }
     list(pages = pages, n.seen = n.seen, trades = kept, requests = pages)
 }
-
-## ---- reference ---------------------------------------------------------
 
+## ---- reference ---------------------------------------------------------
 auction.exch_map <- function(api.key = massive.api.key())
 {
     map <- auction.exch.fallback
@@ -469,9 +468,8 @@ auction.pick_cross <- function(trades, listing.ex.id, primary, fallback, tag, fb
     if (!is.null(rec)) return(rec)
     empty
 }
-
-## ---- one name-day via REST --------------------------------------------
 
+## ---- one name-day via REST --------------------------------------------
 ## TRUE when trade r is inside [t0.ns, t1.ns) and carries code1 or code2.
 auction.in_window <- function(r, t0.ns, t1.ns, code1, code2)
 {
@@ -509,7 +507,7 @@ auction.pack_cross <- function(ch)
         cond = auction.conds_of(ch)
     ))
 }
-
+
 auction.fetch_one <- function(ticker, date, listing.ex, listing.ex.id = NA,
                               half.days = character(), exch.map = auction.exch.fallback)
 {

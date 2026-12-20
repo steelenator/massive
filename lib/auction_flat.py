@@ -119,7 +119,7 @@ def fmt_ts(ns: int, zone: dt.tzinfo) -> str:
         return ""
     t = dt.datetime.fromtimestamp(ns / 1e9, tz=zone)
     return t.strftime("%Y-%m-%d %H:%M:%S.%f")
-#
+
 def has_cond(rec: dict, code: int) -> bool:
     return code in rec["conds"]
 
@@ -129,8 +129,7 @@ def on_list(recs: list, listing_ex_id) -> list:
         return []
     lid = int(listing_ex_id)
     return [r for r in recs if r["ex"] is not None and int(r["ex"]) == lid]
-
-
+#
 def pick_largest(recs: list):
     if not recs:
         return None
@@ -264,6 +263,7 @@ def write_rows(out_path: str, date: str, universe: dict, buckets, zone: dt.tzinf
                 ch = "no_close_auction"
             else:
                 n_close += 1
+#
             w.writerow(
                 {
                     "date": date,
@@ -292,7 +292,7 @@ def write_rows(out_path: str, date: str, universe: dict, buckets, zone: dt.tzinf
             )
             n_out += 1
     return n_out, n_open, n_close
-#
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--date", required=True, help="YYYY-MM-DD")

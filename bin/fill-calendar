@@ -46,7 +46,6 @@ is.quiet   <- isTRUE(opt[["--quiet"]])
 is.verbose <- isTRUE(opt[["--verbose"]])
 is.alert   <- isTRUE(opt[["--alert"]])
 is.debug   <- isTRUE(opt[["--debug"]])
-
 ## Error handler: logs via logr_error, emails if --alert,
 ## optional dump, records the failure in massive.ref_loaded, disconnects from
 ## the database, then quits.  (A top-level on.exit() never runs in an

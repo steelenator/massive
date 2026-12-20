@@ -462,7 +462,7 @@ open_cross_pred.compute <- function(ac, sh, target.from, target.to, tm = NULL)
     ac <- ac[keep, , drop = FALSE]
     open_cross_pred.as_rows(ac)
 }
-
+
 open_cross_pred.empty <- function()
 {
     data.frame(
@@ -486,7 +486,7 @@ open_cross_pred.empty <- function()
         stringsAsFactors = FALSE
     )
 }
-
+
 open_cross_pred.as_rows <- function(ac)
 {
     if (!nrow(ac)) return(open_cross_pred.empty())
@@ -532,7 +532,7 @@ open_cross_pred.sharadar_future <- function(sh, target.date)
     last$closeunadj <- NA_real_
     rbind(sh, last)
 }
-
+
 ## Predictions for a date that is not yet in auction_cross (the nightly
 ## default: tomorrow). Use each ticker's last session before D as the
 ## attachment point, then shift the "prior window" by computing on a
@@ -556,7 +556,7 @@ open_cross_pred.compute_future <- function(ac, sh, target.date, tm = NULL)
     ac <- rbind(ac, syn)
     open_cross_pred.compute(ac, sh, target.date, target.date, tm = tm)
 }
-
+
 open_cross_pred.upsert <- function(db, rows, database, table)
 {
     if (!nrow(rows)) return(0L)
@@ -649,7 +649,7 @@ open_cross_pred.fill <- function(db, from, to, database, table, rerun = FALSE)
     }
     invisible(total)
 }
-
+
 ## Fill one chunk of target dates; returns the rows upserted.
 open_cross_pred.fill_chunk <- function(db, chunk, tm, database, table)
 {

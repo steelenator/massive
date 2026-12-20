@@ -321,7 +321,6 @@ massive.fetch.splits <- function(api.key = massive.api.key())
     })
     do.call(rbind, rows)
 }
-
 massive.fetch.dividends <- function(api.key = massive.api.key())
 {
     results <- massive.fetch.paginated(

@@ -35,4 +35,5 @@ awk 'length > 99 {print FILENAME ": " $0}' "${files[@]}"
 ## In shell, Python and SQL files the form feed follows # or --, which would print; drop them too.
 ## perl, not sed: macOS sed reads \f as the letter f, which joins lines and can drop the last.
 filter="perl -0pe 's/^[ \t]*(?:#|--)[ \t]*\f/\f/gm; s/\f\n/\f/g' %s"
-enscript -2r -f Courier6 --filter "${filter}" -o - "${files[@]}" | ps2pdf - "${pdf}"
+enscript -2r -M Letter -f Courier6 --filter "${filter}" -o - "${files[@]}" \
+    | ps2pdf -sPAPERSIZE=letter - "${pdf}"

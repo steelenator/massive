@@ -64,12 +64,11 @@ opt <- try(
     expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
     silent = TRUE
 )
-
+
 if (inherits(opt, "try-error")) {
     cat(doc)
     quit(status = 1)
 }
-
 is.quiet    <- isTRUE(opt[["--quiet"]])
 is.verbose  <- isTRUE(opt[["--verbose"]])
 is.alert    <- isTRUE(opt[["--alert"]])
@@ -114,7 +113,6 @@ options(
     ),
     show.error.messages = FALSE
 )
-
 root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
 source(file.path(root, "lib", "massive.R"))
 source(file.path(root, "lib", "auction.R"))
@@ -134,7 +132,7 @@ if (is.verbose) {
 release.version <- release_version(file.path(root, "etc", "version.txt"))
 logr_info("%s %s", program.name, paste(args, collapse = " "))
 logr_info("release %s", release.version)
-
+
 if (! is.null(socket) || ! is.null(defaults)) {
     db <- auction.connect(
         unix.socket = socket,

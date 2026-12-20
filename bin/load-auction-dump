@@ -68,7 +68,7 @@ options(
     ),
     show.error.messages = FALSE
 )
-
+
 root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
 source(file.path(root, "lib", "massive.R"))
 source(file.path(root, "lib", "auction.R"))
@@ -112,7 +112,7 @@ gzip.bin <- Sys.which("gzip")
 if (!nzchar(gzip.bin)) stop("gzip not found in PATH")
 nice.bin <- Sys.which("nice")
 ionice.bin <- Sys.which("ionice")
-
+
 cmd <- paste(
     "set -o pipefail;",
     if (nzchar(nice.bin)) "nice -n 19" else "",
@@ -130,7 +130,6 @@ if (status != 0) {
     stop("mysql load failed with exit ", status, call. = FALSE)
 }
 logr_debug("load finished")
-
 if (!is.skip.verify) {
     man <- auction.read_manifest(manifest.file)
     meta <- man$meta
@@ -172,7 +171,7 @@ if (!is.skip.verify) {
             comma_sep(n.target), comma_sep(expect.cross)
         ), call. = FALSE)
     }
-
+
     short <- 0L
     if (nrow(counts)) {
         target.counts <- DBI::dbGetQuery(

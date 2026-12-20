@@ -56,7 +56,7 @@ if (inherits(opt, "try-error")) {
     cat(doc)
     quit(status = 1)
 }
-
+
 is.quiet     <- isTRUE(opt[["--quiet"]])
 is.verbose   <- isTRUE(opt[["--verbose"]])
 is.alert     <- isTRUE(opt[["--alert"]])
@@ -69,7 +69,7 @@ pace <- as.numeric(opt[["--pace"]])
 if (!is.finite(pace) || pace < 0) pace <- 0.15
 Sys.setenv(AUCTION_PACE_S = as.character(pace))
 db <- NULL
-
+
 cleanup.on.error <- function()
 {
     is.live <- !is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
@@ -82,6 +82,7 @@ cleanup.on.error <- function()
     }
     db_disconnect_quietly(db)
 }
+
 options(
     error = make_error_function(
         program.name = program.name,
@@ -119,9 +120,8 @@ if (is.verbose) {
 release.version <- release_version(file.path(root, "etc", "version.txt"))
 logr_info("%s %s", program.name, paste(args, collapse = " "))
 logr_info("release %s", release.version)
-
-db <- massive.connect()
 
+db <- massive.connect()
 launch.day <- function(date, univ, work.dir)
 {
     current.date <<- date
@@ -211,7 +211,7 @@ launch.day <- function(date, univ, work.dir)
     unlink(shard.dir, recursive = TRUE)
     invisible(n)
 }
-
+
 run.worker <- function()
 {
     if (is.na(worker.date) || is.na(ticker.file) || !file.exists(ticker.file)) {
@@ -258,14 +258,14 @@ run.worker <- function()
     writeLines("ok", paste0(ticker.file, ".ok"))
     invisible(NULL)
 }
-
+
 if (is.worker) {
     run.worker()
     logr_info("worker success")
     db_disconnect_quietly(db)
     quit(save = "no", status = 0)
 }
-
+
 days <- auction.trading_days(from.date, to.date, db)
 if (!length(days)) stop("no trading days in range")
 logr_info(

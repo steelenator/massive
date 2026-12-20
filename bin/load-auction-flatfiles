@@ -59,7 +59,7 @@ Options:
 doc <- sprintf(doc, program.name)
 
 args <- commandArgs(trailingOnly = TRUE)
-
+
 library(docopt)
 library(httr2)
 library(DBI)
@@ -101,6 +101,7 @@ cleanup.on.error <- function()
     }
     db_disconnect_quietly(db)
 }
+
 options(
     error = make_error_function(
         program.name = program.name,
@@ -115,7 +116,7 @@ options(
 root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
 source(file.path(root, "lib", "massive.R"))
 source(file.path(root, "lib", "auction.R"))
-
+
 cred.file  <- path.expand(opt.or("--s3-credentials", "~/.massive.s3"))
 s3.profile <- opt.or("--s3-profile", "default")
 endpoint   <- opt.or("--endpoint", "https://files.massive.com")
@@ -123,13 +124,16 @@ socket     <- opt.or("--socket", "/var/lib/mysql/mysql.sock")
 host       <- opt[["--host"]]
 user       <- opt[["--user"]]
 defaults   <- opt[["--defaults-file"]]
+
 if (!is.null(host) && !nzchar(host)) host <- NULL
 if (!is.null(user) && !nzchar(user)) user <- NULL
 if (!is.null(defaults) && !nzchar(defaults)) defaults <- NULL
 if (!is.null(defaults)) defaults <- path.expand(defaults)
 if (!is.null(host)) socket <- NULL
+
 dump.file <- path.expand(opt.or("--dump", "~/tmp/auction_cross.sql.gz"))
 manifest.file <- opt[["--manifest"]]
+
 if (is.null(manifest.file) || !nzchar(manifest.file)) {
     manifest.file <- sub("\\.sql\\.gz$", ".manifest", dump.file)
     if (identical(manifest.file, dump.file)) {
@@ -143,7 +147,6 @@ to.date   <- parse.date(opt[["TO"]], "TO")
 if (is.na(from.date)) from.date <- "2016-11-28"
 current.date <- from.date
 
-
 default.to <- function()
 {
     now <- as.POSIXlt(Sys.time(), tz = "America/New_York")
@@ -151,6 +154,7 @@ default.to <- function()
     if (now$hour < 11L) last <- last - 1L
     as.character(last)
 }
+
 if (is.na(to.date)) to.date <- default.to()
 
 work.dir <- Sys.getenv("AUCTION_WORK_DIR", "")
@@ -486,7 +490,7 @@ pids <- launch.workers(work.dir, auth.stop)
 wait.for.workers(pids, auth.stop)
 
 db <- check.loaded.days(db, days, marker.dir)
-
+
 n.ok <- DBI::dbGetQuery(
     db,
     paste(
@@ -496,6 +500,7 @@ n.ok <- DBI::dbGetQuery(
     ),
     params = list(from.date, to.date)
 )$n
+
 n.rows <- DBI::dbGetQuery(
     db,
     paste(
@@ -514,5 +519,6 @@ if (!is.skip.dump) {
 }
 
 db_disconnect_quietly(db)
+
 logr_info("success\n")
 quit(save = "no", status = 0)
