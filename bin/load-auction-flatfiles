@@ -65,7 +65,6 @@ library(httr2)
 library(DBI)
 library(RMariaDB)
 library(robr)
-
 opt <- try(
     expr   = docopt(doc = doc, args = args, help = TRUE, strict = TRUE),
     silent = TRUE
@@ -144,6 +143,7 @@ to.date   <- parse.date(opt[["TO"]], "TO")
 if (is.na(from.date)) from.date <- "2016-11-28"
 current.date <- from.date
 
+
 default.to <- function()
 {
     now <- as.POSIXlt(Sys.time(), tz = "America/New_York")

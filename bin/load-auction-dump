@@ -180,7 +180,10 @@ if (!is.skip.verify) {
             "SELECT date, COUNT(*) AS n FROM auction_cross GROUP BY date"
         )
         target.counts$date <- as.character(target.counts$date)
-        m <- merge(counts, target.counts, by = "date", all.x = TRUE, suffixes = c(".dump", ".target"))
+        m <- merge(
+            counts, target.counts,
+            by = "date", all.x = TRUE, suffixes = c(".dump", ".target")
+        )
         m$n.target[is.na(m$n.target)] <- 0L
         bad <- m[m$n.target < m$n.dump, , drop = FALSE]
         short <- nrow(bad)

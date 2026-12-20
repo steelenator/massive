@@ -4,5 +4,8 @@
 ### Note: The first non-commented token in this file will be used
 ### as the release number.
 
+massive-0.1.32 2026-12-19
+Fixed printout pagination in bin/load-auction-flatfiles and wrapped a long line.
+
 massive-0.1.31 2026-12-18
 Public release snapshot of massive 0.1.31, under the MIT license.
