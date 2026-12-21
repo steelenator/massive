@@ -112,13 +112,13 @@ def pack(row: dict, conds: list) -> dict:
         "conds": conds,
         "ts": sip_ts(row),
     }
-
-
+#
 def fmt_ts(ns: int, zone: dt.tzinfo) -> str:
     if not ns:
         return ""
     t = dt.datetime.fromtimestamp(ns / 1e9, tz=zone)
     return t.strftime("%Y-%m-%d %H:%M:%S.%f")
+
 
 def has_cond(rec: dict, code: int) -> bool:
     return code in rec["conds"]
@@ -136,7 +136,9 @@ def pick_largest(recs: list):
     return max(recs, key=lambda r: r["sz"])
 
 
-def pick_cross(recs: list, listing_ex_id, primary_code: int, fallback_code: int, side: str):
+def pick_cross(
+    recs: list, listing_ex_id, primary_code: int, fallback_code: int, side: str
+):
     """Return (chosen, how) or (None, None). side is 'open' or 'close'."""
     tag = "cond17" if primary_code == COND_OPEN_TRADE else "cond8"
     fb = "cond25" if fallback_code == COND_OPENING_PRINTS else "cond19"
@@ -176,7 +178,9 @@ def load_universe(path: str) -> dict:
             }
     return out
 #
-def read_buckets(universe: dict, t_open0: int, t_open1: int, t_close0: int, t_close1: int):
+def read_buckets(
+    universe: dict, t_open0: int, t_open1: int, t_close0: int, t_close1: int
+):
     """Read the day's trades CSV from stdin and keep auction-window prints
     per universe ticker.  Returns (buckets, n_in, status); status is 2 when
     stdin has no header."""
@@ -275,13 +279,19 @@ def write_rows(out_path: str, date: str, universe: dict, buckets, zone: dt.tzinf
                     "open_px": "" if ox is None else ox["px"],
                     "open_sz": "" if ox is None else ox["sz"],
                     "open_t": "" if ox is None else fmt_ts(ox["ts"], zone),
-                    "open_ex": "" if ox is None else (ox["ex"] if ox["ex"] is not None else ""),
+                    "open_ex": (
+                        "" if ox is None
+                        else (ox["ex"] if ox["ex"] is not None else "")
+                    ),
                     "open_cond": "" if ox is None else ox["cond"],
                     "open_how": oh or "",
                     "close_px": "" if cx is None else cx["px"],
                     "close_sz": "" if cx is None else cx["sz"],
                     "close_t": "" if cx is None else fmt_ts(cx["ts"], zone),
-                    "close_ex": "" if cx is None else (cx["ex"] if cx["ex"] is not None else ""),
+                    "close_ex": (
+                        "" if cx is None
+                        else (cx["ex"] if cx["ex"] is not None else "")
+                    ),
                     "close_cond": "" if cx is None else cx["cond"],
                     "close_how": ch or "",
                     "no_auction_open": 1 if ox is None else 0,
@@ -292,7 +302,7 @@ def write_rows(out_path: str, date: str, universe: dict, buckets, zone: dt.tzinf
             )
             n_out += 1
     return n_out, n_open, n_close
-
+#
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--date", required=True, help="YYYY-MM-DD")

@@ -46,6 +46,7 @@ is.quiet   <- isTRUE(opt[["--quiet"]])
 is.verbose <- isTRUE(opt[["--verbose"]])
 is.alert   <- isTRUE(opt[["--alert"]])
 is.debug   <- isTRUE(opt[["--debug"]])
+
 ## Error handler: logs via logr_error, emails if --alert,
 ## optional dump, records the failure in massive.ref_loaded, disconnects from
 ## the database, then quits.  (A top-level on.exit() never runs in an
@@ -55,10 +56,12 @@ cleanup.on.error <- function()
 {
     is.live <- ! is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
     if (is.live && exists("massive.record.ref")) {
-        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        message <- trimws(sub(
+            pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()
+        ))
         try(massive.record.ref(db, "tickers", "error", error = message), silent = TRUE)
     }
-    db_disconnect_quietly(db)
+    return(db_disconnect_quietly(db))
 }
 options(
     error = make_error_function(

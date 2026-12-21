@@ -102,10 +102,11 @@ CREATE TABLE IF NOT EXISTS `ref_loaded` (
   `fetched_at` DATETIME     NOT NULL,
   PRIMARY KEY (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- 
 -- Standalone apply for an existing massive database:
 --   mysql < etc/schema-auction.sql
 -- Also included at the end of etc/schema.sql for fresh installs.
--- 
+
 -- One row per ticker per session: the opening and closing auction prints.
 -- Times are America/New_York wall-clock (no time zone stored).
 -- source is rest, flatfile, or experiment. Upserts are idempotent and,
@@ -152,12 +153,13 @@ CREATE TABLE IF NOT EXISTS `auction_loaded` (
   `fetched_at` DATETIME     NOT NULL,
   PRIMARY KEY (`date`, `source`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- 
 -- Opening-cross size predictions for the next session. One row per
 -- ticker per date, from data strictly before that date's open.
 -- ADV comes from sharadar.stocks + extract_tickermap (see
 -- etc/schema-open-cross-pred.sql). Standalone apply:
 --   mysql < etc/schema-open-cross-pred.sql
--- 
+
 CREATE TABLE IF NOT EXISTS `open_cross_pred` (
   `date`           DATE         NOT NULL,
   `ticker`         VARCHAR(32)  NOT NULL COLLATE utf8mb4_bin,

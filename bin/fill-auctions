@@ -74,13 +74,15 @@ cleanup.on.error <- function()
 {
     is.live <- !is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
     if (is.live && exists("auction.record_loaded") && !is.worker) {
-        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        message <- trimws(sub(
+            pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()
+        ))
         try(
             auction.record_loaded(db, current.date, "rest", "error", error = message),
             silent = TRUE
         )
     }
-    db_disconnect_quietly(db)
+    return(db_disconnect_quietly(db))
 }
 
 options(
@@ -122,6 +124,7 @@ logr_info("%s %s", program.name, paste(args, collapse = " "))
 logr_info("release %s", release.version)
 
 db <- massive.connect()
+
 launch.day <- function(date, univ, work.dir)
 {
     current.date <<- date
@@ -182,6 +185,7 @@ launch.day <- function(date, univ, work.dir)
     if (file.exists(auth.stop)) {
         stop(readLines(auth.stop, warn = FALSE)[1], call. = FALSE)
     }
+
     fail <- 0L
     for (i in seq_along(shards)) {
         shard.path <- file.path(shard.dir, sprintf("shard-%02d.csv", i))
@@ -205,20 +209,20 @@ launch.day <- function(date, univ, work.dir)
         "SELECT COUNT(*) AS n FROM auction_cross WHERE date = ? AND source = 'rest'",
         params = list(as.character(date))
     )$n
-    n <- as.integer(n)  # COUNT(*) is integer64; comma_sep() formats that as 0
+    n <- as.integer(n)  ## COUNT(*) is integer64; comma_sep() formats that as 0
     auction.record_loaded(db, date, "rest", "ok", nrows = n)
     logr_info("date %s wrote %s rest rows", date, comma_sep(n))
     unlink(shard.dir, recursive = TRUE)
-    invisible(n)
+    return(invisible(n))
 }
-
+
 run.worker <- function()
 {
     if (is.na(worker.date) || is.na(ticker.file) || !file.exists(ticker.file)) {
         stop("fill-auctions --worker needs --date and --tickers")
     }
     pairs <- read.csv(ticker.file, stringsAsFactors = FALSE, colClasses = "character",
-                      na.strings = character(0))  # NA is a real ticker
+                      na.strings = character(0))  ## NA is a real ticker
     half.days <- auction.half_days(db, worker.date, worker.date)
     exch.map <- auction.exch_map()
     logr_info("worker date %s tickers %s", worker.date, comma_sep(nrow(pairs)))
@@ -232,7 +236,8 @@ run.worker <- function()
             auction.fetch_one(
                 pairs$ticker[k], worker.date, pairs$primary_exchange[k],
                 listing.ex.id = suppressWarnings(as.integer(pairs$listing_ex_id[k])),
-                half.days = half.days, exch.map = exch.map
+                half.days     = half.days,
+                exch.map      = exch.map
             ),
             silent = TRUE
         )
@@ -256,7 +261,7 @@ run.worker <- function()
         stop(sprintf("worker finished with %s ticker errors", n.err))
     }
     writeLines("ok", paste0(ticker.file, ".ok"))
-    invisible(NULL)
+    return(invisible(NULL))
 }
 
 if (is.worker) {

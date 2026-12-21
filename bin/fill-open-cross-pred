@@ -1,4 +1,5 @@
 #!/usr/bin/env Rscript
+### Emacs mode spec: -*- mode: R; -*-
 
 ### fill-open-cross-pred
 ###
@@ -101,6 +102,7 @@ cleanup.on.error <- function()
     if (exists("db", inherits = FALSE) && !is.null(db)) {
         db_disconnect_quietly(db)
     }
+    return(invisible(NULL))
 }
 
 options(
@@ -113,6 +115,7 @@ options(
     ),
     show.error.messages = FALSE
 )
+
 root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
 source(file.path(root, "lib", "massive.R"))
 source(file.path(root, "lib", "auction.R"))
@@ -120,7 +123,7 @@ source(file.path(root, "lib", "open_cross_pred.R"))
 
 from.arg <- parse.date(opt[["FROM"]], "FROM")
 to.arg   <- parse.date(opt[["TO"]], "TO")
-
+
 if (is.verbose) {
     logr_setlevel(LOGR_LEVELS$DEBUG)
 } else if (is.quiet) {
@@ -132,7 +135,6 @@ if (is.verbose) {
 release.version <- release_version(file.path(root, "etc", "version.txt"))
 logr_info("%s %s", program.name, paste(args, collapse = " "))
 logr_info("release %s", release.version)
-
 if (! is.null(socket) || ! is.null(defaults)) {
     db <- auction.connect(
         unix.socket = socket,

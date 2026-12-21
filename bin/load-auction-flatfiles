@@ -45,7 +45,7 @@ Options:
   --socket PATH          Local MySQL socket [default: /var/lib/mysql/mysql.sock].
   --host HOST            TCP host instead of the local socket.
   --user USER            MySQL user (optional; socket auth otherwise).
-  --defaults-file PATH   Optional MySQL defaults file (never one that points at production).
+  --defaults-file PATH   Optional MySQL defaults file (never one pointing at production).
   --dump PATH            Dump path [default: ~/tmp/auction_cross.sql.gz].
   --manifest PATH        Row-count manifest (default: dump with .manifest).
   --dump-only            Just dump the local tables and exit.
@@ -93,13 +93,15 @@ cleanup.on.error <- function()
 {
     is.live <- !is.null(db) && isTRUE(try(DBI::dbIsValid(db), silent = TRUE))
     if (is.live && exists("auction.record_loaded") && !is.worker) {
-        message <- trimws(sub(pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()))
+        message <- trimws(sub(
+            pattern = "^Error[^:]*: ", replacement = "", x = geterrmessage()
+        ))
         try(
             auction.record_loaded(db, current.date, "flatfile", "error", error = message),
             silent = TRUE
         )
     }
-    db_disconnect_quietly(db)
+    return(db_disconnect_quietly(db))
 }
 
 options(
@@ -152,7 +154,7 @@ default.to <- function()
     now <- as.POSIXlt(Sys.time(), tz = "America/New_York")
     last <- as.Date(now) - 1L
     if (now$hour < 11L) last <- last - 1L
-    as.character(last)
+    return(as.character(last))
 }
 
 if (is.na(to.date)) to.date <- default.to()
@@ -174,10 +176,14 @@ logr_info("release %s", release.version)
 
 open.db <- function()
 {
-    auction.connect(
-        host = host, unix.socket = socket, user = user,
-        default.file = defaults, dbname = "massive", allow.production = FALSE
-    )
+    return(auction.connect(
+        host         = host,
+        unix.socket  = socket,
+        user         = user,
+        default.file = defaults,
+        dbname       = "massive",
+        allow.production = FALSE
+    ))
 }
 
 db <- open.db()
@@ -212,8 +218,10 @@ if (!file.exists(py.filter)) stop("missing ", py.filter)
 s3.key <- function(date)
 {
     d <- as.character(date)
-    sprintf("s3://flatfiles/us_stocks_sip/trades_v1/%s/%s/%s.csv.gz",
-            substr(d, 1, 4), substr(d, 6, 7), d)
+    return(sprintf(
+        "s3://flatfiles/us_stocks_sip/trades_v1/%s/%s/%s.csv.gz",
+        substr(d, 1, 4), substr(d, 6, 7), d
+    ))
 }
 
 run.one <- function(date, universe.path, half.days, marker.dir, auth.stop)
@@ -249,7 +257,10 @@ run.one <- function(date, universe.path, half.days, marker.dir, auth.stop)
         if (half) "--half-day" else ""
     )
     logr_debug("stream %s", s3.key(date))
-    status <- system(paste("bash -c", shQuote(cmd), sprintf(">> %s 2>&1", shQuote(log.path))))
+    status <- system(paste(
+        "bash -c", shQuote(cmd), sprintf(">> %s 2>&1", shQuote(log.path))
+    ))
+
     if (status != 0) {
         tail.txt <- if (file.exists(log.path)) {
             paste(tail(readLines(log.path, warn = FALSE), 20), collapse = "\n")
@@ -258,8 +269,13 @@ run.one <- function(date, universe.path, half.days, marker.dir, auth.stop)
         }
         tail.txt <- auction.redact(tail.txt)
         tail.txt <- gsub(cred.file, "~/.massive.s3", tail.txt, fixed = TRUE)
-        if (grepl("403|401|Forbidden|AccessDenied|InvalidAccessKey|signature|AUTH/ENTITLEMENT",
-                  tail.txt, ignore.case = TRUE)) {
+        if (grepl(
+            paste0(
+                "403|401|Forbidden|AccessDenied|",
+                "InvalidAccessKey|signature|AUTH/ENTITLEMENT"
+            ),
+            tail.txt, ignore.case = TRUE
+        )) {
             try(writeLines(sprintf("S3 refused for %s", date), auth.stop), silent = TRUE)
             stop(paste(
                 "S3 request was refused for", date, ".",
@@ -271,19 +287,25 @@ run.one <- function(date, universe.path, half.days, marker.dir, auth.stop)
             ), call. = FALSE)
         }
         stop(
-            sprintf("flat-file stream failed for %s (exit %s): %s", date, status, tail.txt),
+            sprintf(
+                "flat-file stream failed for %s (exit %s): %s",
+                date, status, tail.txt
+            ),
             call. = FALSE
         )
     }
     if (!file.exists(out.csv)) stop("filter wrote no output for ", date)
-    df <- read.csv(out.csv, stringsAsFactors = FALSE, colClasses = "character",
-                   na.strings = "")  # NA is a real ticker; the filter writes "" for missing
+    ## NA is a real ticker; the filter writes "" for missing.
+    df <- read.csv(
+        out.csv, stringsAsFactors = FALSE, colClasses = "character",
+        na.strings = ""
+    )
     n <- auction.upsert(db, df, overwrite = is.overwrite)
     auction.record_loaded(db, date, "flatfile", "ok", nrows = n)
     writeLines(sprintf("%s rows=%s", date, n), marker)
     unlink(out.csv)
     logr_info("date %s upserted %s", date, comma_sep(n))
-    n
+    return(n)
 }
 
 run.worker <- function()
@@ -319,7 +341,10 @@ run.worker <- function()
         )
         if (inherits(rec, "try-error")) {
             msg <- auction.redact(rec)
-            try(auction.record_loaded(db, date, "flatfile", "error", error = msg), silent = TRUE)
+            try(
+                auction.record_loaded(db, date, "flatfile", "error", error = msg),
+                silent = TRUE
+            )
             if (grepl("AUTH/ENTITLEMENT|S3 request was refused|HTTP 401|HTTP 403", msg)) {
                 try(writeLines(msg, auth.stop), silent = TRUE)
             }
@@ -330,6 +355,7 @@ run.worker <- function()
     }
     writeLines("ok", file.path(work.dir, sprintf("worker-%s.ok", Sys.getpid())))
     logr_info("worker success days=%s rows=%s", n.days, comma_sep(n.rows))
+    return(invisible(NULL))
 }
 
 ## Start n.jobs niced --worker processes that claim days from work.dir.
@@ -408,7 +434,7 @@ wait.for.workers <- function(pids, auth.stop)
     if (file.exists(auth.stop)) {
         stop(readLines(auth.stop, warn = FALSE)[1], call. = FALSE)
     }
-    invisible(NULL)
+    return(invisible(NULL))
 }
 
 ## Reconnect (the parent connection may have been idle for hours) and
@@ -416,7 +442,7 @@ wait.for.workers <- function(pids, auth.stop)
 ## Returns the new connection.
 check.loaded.days <- function(db, days, marker.dir)
 {
-    # The parent connection may have been idle for hours.
+    ## The parent connection may have been idle for hours.
     db_disconnect_quietly(db)
     db <- open.db()
 
@@ -467,8 +493,11 @@ logr_info("range %s .. %s jobs %s", from.date, to.date, n.jobs)
 days <- auction.trading_days(from.date, to.date, db)
 if (!length(days)) stop("no trading days in range")
 half.days <- auction.half_days(db, from.date, to.date)
-logr_info("trading days %s half days %s", comma_sep(length(days)), comma_sep(length(half.days)))
-
+logr_info(
+    "trading days %s half days %s",
+    comma_sep(length(days)), comma_sep(length(half.days))
+)
+
 univ <- auction.universe_with_inactive(db)
 exch.map <- auction.exch_map()
 work.dir <- tempfile("auction-flat-")

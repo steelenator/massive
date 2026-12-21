@@ -4,6 +4,9 @@
 
 options(warn = 2, width = 120)
 
+## lib/auction.R preconditions use the robr/checkr predicates.
+library(robr)
+
 fail <- function(...) {
     cat("FAIL: ", sprintf(...), "\n", sep = "")
     quit(save = "no", status = 1)
@@ -31,7 +34,10 @@ deadlock.prep <- simpleError(
     "Deadlock found when trying to get lock; try restarting transaction [1213]"
 )
 deadlock.simple <- simpleError(
-    "Error executing query: Deadlock found when trying to get lock; try restarting transaction"
+    paste(
+        "Error executing query: Deadlock found when trying to get lock;",
+        "try restarting transaction"
+    )
 )
 lock.wait <- simpleError(
     "Lock wait timeout exceeded; try restarting transaction [1205]"

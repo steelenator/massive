@@ -55,9 +55,12 @@ is.alert     <- isTRUE(opt[["--alert"]])
 is.debug     <- isTRUE(opt[["--debug"]])
 is.skip.schema <- isTRUE(opt[["--skip-schema"]])
 is.skip.verify <- isTRUE(opt[["--skip-verify"]])
-
+
 db <- NULL
-cleanup.on.error <- function() db_disconnect_quietly(db)
+cleanup.on.error <- function()
+{
+    return(db_disconnect_quietly(db))
+}
 options(
     error = make_error_function(
         program.name = program.name,
@@ -68,7 +71,6 @@ options(
     ),
     show.error.messages = FALSE
 )
-
 root <- Sys.getenv("MASSIVE_ROOT", path.expand("~/massive"))
 source(file.path(root, "lib", "massive.R"))
 source(file.path(root, "lib", "auction.R"))

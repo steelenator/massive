@@ -21,6 +21,14 @@ open_cross_pred.LOOKBACK   <- 60L
 
 open_cross_pred.ensure_schema <- function(db, schema.file)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is_string(schema.file)
+        )
+    }
+
     if (!file.exists(schema.file)) {
         stop("missing schema ", schema.file)
     }
@@ -40,39 +48,72 @@ open_cross_pred.ensure_schema <- function(db, schema.file)
         }
         DBI::dbExecute(db, stmt)
     }
-    invisible(NULL)
+    return(invisible(NULL))
 }
 
 open_cross_pred.today <- function()
 {
-    as.Date(as.POSIXlt(Sys.time(), tz = "America/New_York"))
+    return(as.Date(as.POSIXlt(Sys.time(), tz = "America/New_York")))
 }
-
-open_cross_pred.next_trading_day <- function(db, after = open_cross_pred.today())
+
+open_cross_pred.next_trading_day <- function(
+    db,
+    after = open_cross_pred.today())
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is_database(db))
+    }
+
     after <- as.Date(after)
     days <- auction.trading_days(after + 1L, after + 21L, db)
     if (!length(days)) stop("no trading day after ", after)
-    days[[1]]
+    return(days[[1]])
 }
-
-open_cross_pred.lookback_start <- function(db, from, n.sessions = open_cross_pred.LOOKBACK)
+
+open_cross_pred.lookback_start <- function(
+    db, from,
+    n.sessions = open_cross_pred.LOOKBACK)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is_database(db))
+    }
+
     from <- as.Date(from)
     days <- auction.trading_days(from - 180L, from - 1L, db)
     if (!length(days)) {
         return(as.character(from - 180L))
     }
-    if (length(days) <= n.sessions) days[[1]] else days[[length(days) - n.sessions + 1L]]
+    if (length(days) <= n.sessions) {
+        return(days[[1]])
+    }
+    return(days[[length(days) - n.sessions + 1L]])
 }
 
 open_cross_pred.fq <- function(database, table)
 {
-    sprintf("`%s`.`%s`", database, table)
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_string(database),
+
+            is_string(table)
+        )
+    }
+
+    return(sprintf("`%s`.`%s`", database, table))
 }
 
 open_cross_pred.existing_dates <- function(db, database, table, from, to)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is_string(database),
+
+            is_string(table)
+        )
+    }
+
     fq <- open_cross_pred.fq(database, table)
     got <- try(
         DBI::dbGetQuery(
@@ -87,14 +128,23 @@ open_cross_pred.existing_dates <- function(db, database, table, from, to)
         silent = TRUE
     )
     if (inherits(got, "try-error") || !is.data.frame(got)) {
-        character()
-    } else {
-        as.character(got$date)
+        return(character())
     }
+    return(as.character(got$date))
 }
 
 open_cross_pred.table_exists <- function(db, database, table)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is_string(database),
+
+            is_string(table)
+        )
+    }
+
     got <- DBI::dbGetQuery(
         db,
         paste(
@@ -103,14 +153,18 @@ open_cross_pred.table_exists <- function(db, database, table)
         ),
         params = list(database, table)
     )
-    isTRUE(got$n[1] > 0)
+    return(isTRUE(got$n[1] > 0))
 }
-
+
 open_cross_pred.pull_auctions <- function(db, from, to)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is_database(db))
+    }
+
     ## DATE_FORMAT avoids RMariaDB returning DATE as UTC POSIXct, which
     ## as.Date() would shift back a day in America/New_York.
-    DBI::dbGetQuery(
+    return(DBI::dbGetQuery(
         db,
         paste(
             "SELECT DATE_FORMAT(date, '%Y-%m-%d') AS date, ticker,",
@@ -120,12 +174,15 @@ open_cross_pred.pull_auctions <- function(db, from, to)
             " ORDER BY ticker, date"
         ),
         params = list(as.character(from), as.character(to))
-    )
+    ))
 }
-
 open_cross_pred.pull_tickermap <- function(db)
 {
-    DBI::dbGetQuery(
+    if (getOption("warn") > 0) {
+        stopifnot(is_database(db))
+    }
+
+    return(DBI::dbGetQuery(
         db,
         paste(
             "SELECT ticker,",
@@ -134,7 +191,7 @@ open_cross_pred.pull_tickermap <- function(db)
             "       permaticker, curticker",
             "  FROM sharadar.extract_tickermap"
         )
-    )
+    ))
 }
 
 ## Full SEP daily prices. extract_daily stores the current ticker on
@@ -143,7 +200,11 @@ open_cross_pred.pull_tickermap <- function(db)
 ## ticker; permaticker comes from extract_tickermap (date in d0..d1).
 open_cross_pred.pull_sharadar <- function(db, from, to)
 {
-    DBI::dbGetQuery(
+    if (getOption("warn") > 0) {
+        stopifnot(is_database(db))
+    }
+
+    return(DBI::dbGetQuery(
         db,
         paste(
             "SELECT DATE_FORMAT(s.date, '%Y-%m-%d') AS date, s.ticker,",
@@ -156,7 +217,7 @@ open_cross_pred.pull_sharadar <- function(db, from, to)
             " ORDER BY tm.permaticker, s.ticker, s.date"
         ),
         params = list(as.character(from), as.character(to))
-    )
+    ))
 }
 
 ## Massive ticker -> Sharadar stocks ticker. Exact match first; then
@@ -164,6 +225,14 @@ open_cross_pred.pull_sharadar <- function(db, from, to)
 ## which already match Sharadar exactly).
 open_cross_pred.map_join_ticker <- function(ac.tickers, sh.tickers)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.atomic(ac.tickers),
+
+            is.atomic(sh.tickers)
+        )
+    }
+
     ac.tickers <- unique(as.character(ac.tickers))
     ac.tickers <- ac.tickers[nzchar(ac.tickers) & !is.na(ac.tickers)]
     sh.set <- unique(as.character(sh.tickers))
@@ -178,7 +247,7 @@ open_cross_pred.map_join_ticker <- function(ac.tickers, sh.tickers)
         hit <- alt %in% sh.set
         out[need][hit] <- alt[hit]
     }
-    out
+    return(out)
 }
 
 ## Date-aware Massive ticker -> Sharadar permaticker via extract_tickermap.
@@ -186,6 +255,16 @@ open_cross_pred.map_join_ticker <- function(ac.tickers, sh.tickers)
 ## happen; the first surviving row is kept.
 open_cross_pred.map_permaticker <- function(tickers, dates, tm)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.atomic(tickers),
+
+            length(dates) == length(tickers),
+
+            is.null(tm) || is.data.frame(tm)
+        )
+    }
+
     n <- length(tickers)
     out <- rep(NA_real_, n)
     if (n == 0L || is.null(tm) || !nrow(tm)) return(out)
@@ -203,13 +282,16 @@ open_cross_pred.map_permaticker <- function(tickers, dates, tm)
     ## Exact first.
     ex <- merge(u, tm, by = "ticker")
     if (nrow(ex)) {
-        ex <- ex[ex$date >= ex$d0 & ex$date <= ex$d1 & is.finite(ex$permaticker), , drop = FALSE]
+        in.range <- ex$date >= ex$d0 & ex$date <= ex$d1 &
+            is.finite(ex$permaticker)
+        ex <- ex[in.range, , drop = FALSE]
         ex <- ex[!duplicated(paste(ex$ticker, ex$date, sep = "\t")), , drop = FALSE]
     }
     key.u <- paste(u$ticker, as.character(u$date), sep = "\t")
     perm <- rep(NA_real_, nrow(u))
     if (nrow(ex)) {
-        perm[match(paste(ex$ticker, as.character(ex$date), sep = "\t"), key.u)] <- ex$permaticker
+        ex.key <- paste(ex$ticker, as.character(ex$date), sep = "\t")
+        perm[match(ex.key, key.u)] <- ex$permaticker
     }
     need <- is.na(perm)
     if (any(need)) {
@@ -227,11 +309,19 @@ open_cross_pred.map_permaticker <- function(tickers, dates, tm)
         }
     }
     out[match(paste(tickers, as.character(dates), sep = "\t"), key.u)] <- perm
-    out
+    return(out)
 }
-
+
 open_cross_pred.roll_mean_prior <- function(x, width, min.obs)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.numeric(x),
+
+            is_positive_int(width)
+        )
+    }
+
     n <- length(x)
     out <- rep(NA_real_, n)
     if (n < 2L) return(out)
@@ -245,11 +335,19 @@ open_cross_pred.roll_mean_prior <- function(x, width, min.obs)
         if (k < min.obs) next
         out[i] <- (cx[hi + 1L] - cx[lo]) / k
     }
-    out
+    return(out)
 }
 
 open_cross_pred.roll_count_prior <- function(ok, width)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.logical(ok),
+
+            is_positive_int(width)
+        )
+    }
+
     n <- length(ok)
     out <- integer(n)
     if (n < 2L) return(out)
@@ -260,11 +358,19 @@ open_cross_pred.roll_count_prior <- function(ok, width)
         lo <- max(1L, i - width)
         out[i] <- cn[hi + 1L] - cn[lo]
     }
-    out
+    return(out)
 }
 
 open_cross_pred.roll_q_prior <- function(y, p, width, min.obs)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.numeric(y),
+
+            is_positive_int(width)
+        )
+    }
+
     n <- length(y)
     out <- rep(NA_real_, n)
     if (n < 2L) return(out)
@@ -277,21 +383,29 @@ open_cross_pred.roll_q_prior <- function(y, p, width, min.obs)
         if (length(w) < min.obs) next
         out[i] <- as.numeric(stats::quantile(w, probs = p, names = FALSE, type = 7L))
     }
-    out
+    return(out)
 }
 
 ## Run a prior-window function on a vector already sorted by group, date.
 open_cross_pred.by_group <- function(group, fun)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is.function(fun))
+    }
+
     n <- length(group)
     if (n == 0L) return(fun(integer(), 0L, 0L))
     starts <- c(1L, which(group[-1L] != group[-n]) + 1L)
     ends <- c(starts[-1L] - 1L, n)
-    fun(starts, ends, n)
+    return(fun(starts, ends, n))
 }
 
 open_cross_pred.adv21 <- function(sh)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is.data.frame(sh))
+    }
+
     if (!nrow(sh)) {
         return(data.frame(
             date = as.Date(character()),
@@ -340,18 +454,28 @@ open_cross_pred.adv21 <- function(sh)
             sh$dollar[idx], open_cross_pred.ADV.N, open_cross_pred.ADV.MIN
         )
     }
-    data.frame(
+    return(data.frame(
         date = sh$date,
         ticker = sh$ticker,
         permaticker = sh$permaticker,
         adv21_shares = adv.s,
         adv21_dollars = adv.d,
         stringsAsFactors = FALSE
-    )
+    ))
 }
 
-open_cross_pred.compute <- function(ac, sh, target.from, target.to, tm = NULL)
+open_cross_pred.compute <- function(
+    ac, sh, target.from, target.to,
+    tm = NULL)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.data.frame(ac),
+
+            is.data.frame(sh)
+        )
+    }
+
     target.from <- as.Date(target.from)
     target.to <- as.Date(target.to)
     if (!nrow(ac)) {
@@ -402,7 +526,7 @@ open_cross_pred.compute <- function(ac, sh, target.from, target.to, tm = NULL)
         }
         ac$perm_fb <- NULL
     }
-
+
     ok.y <- is.finite(ac$open_sz) & ac$open_sz > 0 &
         is.finite(ac$adv21_shares) & ac$adv21_shares > 0 &
         ac$no_auction_open != 1L & ac$no_massive_trades != 1L
@@ -447,8 +571,12 @@ open_cross_pred.compute <- function(ac, sh, target.from, target.to, tm = NULL)
         noo <- as.numeric(ac$no_open_excl[idx])
         ## Count sessions in the window; frac is mean of exclusive
         ## no-open, min 5 sessions in the prior 20.
-        n.sess <- open_cross_pred.roll_count_prior(rep(TRUE, length(idx)), open_cross_pred.TRAIL)
-        s.noo <- open_cross_pred.roll_count_prior(ac$no_open_excl[idx], open_cross_pred.TRAIL)
+        n.sess <- open_cross_pred.roll_count_prior(
+            rep(TRUE, length(idx)), open_cross_pred.TRAIL
+        )
+        s.noo <- open_cross_pred.roll_count_prior(
+            ac$no_open_excl[idx], open_cross_pred.TRAIL
+        )
         fr <- ifelse(n.sess >= open_cross_pred.NOOPEN.MIN, s.noo / n.sess, NA_real_)
         frac[idx] <- fr
     }
@@ -460,12 +588,12 @@ open_cross_pred.compute <- function(ac, sh, target.from, target.to, tm = NULL)
 
     keep <- ac$date >= target.from & ac$date <= target.to
     ac <- ac[keep, , drop = FALSE]
-    open_cross_pred.as_rows(ac)
+    return(open_cross_pred.as_rows(ac))
 }
-
+
 open_cross_pred.empty <- function()
 {
-    data.frame(
+    return(data.frame(
         date = as.Date(character()),
         ticker = character(),
         n_obs = integer(),
@@ -484,14 +612,18 @@ open_cross_pred.empty <- function()
         method = character(),
         computed_at = as.POSIXct(character()),
         stringsAsFactors = FALSE
-    )
+    ))
 }
 
 open_cross_pred.as_rows <- function(ac)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is.data.frame(ac))
+    }
+
     if (!nrow(ac)) return(open_cross_pred.empty())
     now <- as.POSIXct(Sys.time())
-    data.frame(
+    return(data.frame(
         date = ac$date,
         ticker = ac$ticker,
         n_obs = as.integer(ac$n_obs),
@@ -510,7 +642,7 @@ open_cross_pred.as_rows <- function(ac)
         method = open_cross_pred.METHOD,
         computed_at = now,
         stringsAsFactors = FALSE
-    )
+    ))
 }
 
 ## Sharadar has no row for a date that has not traded yet. Add one per
@@ -520,6 +652,10 @@ open_cross_pred.as_rows <- function(ac)
 ## name by permaticker, so its history carries over to D.
 open_cross_pred.sharadar_future <- function(sh, target.date)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(is.data.frame(sh))
+    }
+
     target.date <- as.Date(target.date)
     if (!nrow(sh)) return(sh)
     d <- as.Date(sh$date)
@@ -530,15 +666,25 @@ open_cross_pred.sharadar_future <- function(sh, target.date)
     last$volume <- NA_real_
     last$close <- NA_real_
     last$closeunadj <- NA_real_
-    rbind(sh, last)
+    return(rbind(sh, last))
 }
-
+
 ## Predictions for a date that is not yet in auction_cross (the nightly
 ## default: tomorrow). Use each ticker's last session before D as the
 ## attachment point, then shift the "prior window" by computing on a
 ## synthetic row dated D.
-open_cross_pred.compute_future <- function(ac, sh, target.date, tm = NULL)
+open_cross_pred.compute_future <- function(
+    ac, sh, target.date,
+    tm = NULL)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is.data.frame(ac),
+
+            is.data.frame(sh)
+        )
+    }
+
     target.date <- as.Date(target.date)
     if (!nrow(ac)) return(open_cross_pred.empty())
     sh <- open_cross_pred.sharadar_future(sh, target.date)
@@ -554,11 +700,23 @@ open_cross_pred.compute_future <- function(ac, sh, target.date, tm = NULL)
     syn$no_massive_trades <- 0L
     syn$source <- NA_character_
     ac <- rbind(ac, syn)
-    open_cross_pred.compute(ac, sh, target.date, target.date, tm = tm)
+    return(open_cross_pred.compute(ac, sh, target.date, target.date, tm = tm))
 }
 
 open_cross_pred.upsert <- function(db, rows, database, table)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is.data.frame(rows),
+
+            is_string(database),
+
+            is_string(table)
+        )
+    }
+
     if (!nrow(rows)) return(0L)
     fq <- open_cross_pred.fq(database, table)
     stage <- "open_cross_pred_stage"
@@ -584,11 +742,25 @@ open_cross_pred.upsert <- function(db, rows, database, table)
         )
     )
     DBI::dbExecute(db, sprintf("DROP TEMPORARY TABLE IF EXISTS `%s`", stage))
-    n
+    return(n)
 }
 
-open_cross_pred.fill <- function(db, from, to, database, table, rerun = FALSE)
+open_cross_pred.fill <- function(
+    db, from, to, database, table,
+    rerun = FALSE)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is_string(database),
+
+            is_string(table),
+
+            is_switch(rerun)
+        )
+    }
+
     from <- as.Date(from)
     to <- as.Date(to)
     days <- auction.trading_days(from, to, db)
@@ -612,11 +784,13 @@ open_cross_pred.fill <- function(db, from, to, database, table, rerun = FALSE)
         DBI::dbGetQuery(db, "SELECT MAX(date) AS d FROM massive.auction_cross"),
         silent = TRUE
     )
-    ac.max <- if (!inherits(ac.last, "try-error") && nrow(ac.last) && !is.na(ac.last$d[1])) {
+    ac.max <- if (!inherits(ac.last, "try-error") && nrow(ac.last) &&
+        !is.na(ac.last$d[1])) {
         as.Date(ac.last$d[1])
     } else {
         as.Date(NA)
     }
+
     total <- 0L
     for (d in days) {
         d <- as.Date(d)
@@ -647,12 +821,22 @@ open_cross_pred.fill <- function(db, from, to, database, table, rerun = FALSE)
         logr_info("%s: upserted %s rows in %.1fs", d, comma_sep(nrow(rows)), elapsed)
         total <- total + nrow(rows)
     }
-    invisible(total)
+    return(invisible(total))
 }
 
 ## Fill one chunk of target dates; returns the rows upserted.
 open_cross_pred.fill_chunk <- function(db, chunk, tm, database, table)
 {
+    if (getOption("warn") > 0) {
+        stopifnot(
+            is_database(db),
+
+            is_string(database),
+
+            is_string(table)
+        )
+    }
+
     c.from <- as.Date(chunk[[1]])
     c.to <- as.Date(chunk[[length(chunk)]])
     pull.from <- open_cross_pred.lookback_start(db, c.from, open_cross_pred.LOOKBACK)
@@ -684,7 +868,8 @@ open_cross_pred.fill_chunk <- function(db, chunk, tm, database, table)
 ## dates, with a lookback prefix, then compute all target dates at once.
 open_cross_pred.fill_range <- function(
     db, from, to, database, table,
-    rerun = FALSE, chunk.days = 180L)
+    rerun      = FALSE,
+    chunk.days = 180L)
 {
     if (getOption("warn") > 0) {
         stopifnot(
@@ -719,7 +904,8 @@ open_cross_pred.fill_range <- function(
         DBI::dbGetQuery(db, "SELECT MAX(date) AS d FROM massive.auction_cross"),
         silent = TRUE
     )
-    ac.max <- if (!inherits(ac.last, "try-error") && nrow(ac.last) && !is.na(ac.last$d[1])) {
+    ac.max <- if (!inherits(ac.last, "try-error") && nrow(ac.last) &&
+        !is.na(ac.last$d[1])) {
         as.Date(ac.last$d[1])
     } else {
         as.Date(NA)
@@ -741,5 +927,5 @@ open_cross_pred.fill_range <- function(
     for (d in future.days) {
         total <- total + open_cross_pred.fill(db, d, d, database, table, rerun = TRUE)
     }
-    invisible(total)
+    return(invisible(total))
 }

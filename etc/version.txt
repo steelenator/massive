@@ -4,6 +4,17 @@
 ### Note: The first non-commented token in this file will be used
 ### as the release number.
 
+massive-0.1.34 2026-12-21
+Style pass against the Coding conventions: added robr/checkr precondition
+checks and explicit return() to library and bin functions, put the opening
+brace of one-line definitions on its own line, split signatures so each
+default is on its own line, changed single-# comments to ##, added blank
+lines around function definitions, and retuned form feeds so functions and
+code blocks stay together on US Letter pages.  Then applied the updated
+conventions: wrapped source lines over 90 characters, retuned form feeds to
+at most 68 lines per column, and removed the awk long-line check from
+bin/printem.sh.
+
 massive-0.1.33 2026-12-19
 Sized printem.sh for US Letter and retuned form feeds for Letter pagination;
 reworked pagination to the new function and block rules.
